@@ -1,0 +1,111 @@
+#include "panel/registers.hpp"
+
+#include <ostream>
+
+namespace panel::reg {
+
+const std::array<RegisterInfo, 7>& holding_map() noexcept {
+  static constexpr std::array<RegisterInfo, 7> map{{
+      {holding::kLineSpeed, 1, "line_speed", "mm/s",
+       "Line speed command. The plant clamps it to its maximum."},
+      {holding::kOvenHeater, 1, "oven_heater", "0.01 %", "Oven heater command, 0 to 10000."},
+      {holding::kPressHeater, kPressZones, "press_heater[0..2]", "0.01 %",
+       "Heater command of each press zone, 0 to 10000."},
+      {holding::kRunMode, 1, "run_mode", "-",
+       "0: free running against the clock. 1: lockstep, the plant only runs granted steps."},
+      {holding::kStepGrant, 1, "step_grant", "steps",
+       "Write N to let the plant run N more steps in lockstep mode. Grants add up. Reads 0."},
+      {holding::kTimeScale, 1, "time_scale", "%",
+       "Speed of simulated time in free-running mode. 100: real time. 0: as fast as possible."},
+      {holding::kCommTimeout, 1, "comm_timeout", "0.1 s",
+       "Simulated time without a write to `line_speed` or a heater command after which the "
+       "heaters are forced off. Reads do not count. 0: never."},
+  }};
+  return map;
+}
+
+const std::array<RegisterInfo, 20>& input_map() noexcept {
+  static constexpr std::array<RegisterInfo, 20> map{{
+      {input::kMapVersion, 1, "map_version", "-", "Version of this register map."},
+      {input::kStatus, 1, "status", "bits",
+       "Bit 0: lockstep mode. Bit 1: communication timeout, heaters forced off."},
+      {input::kSimTime, 2, "sim_time", "ms", "Simulated time since start."},
+      {input::kStepCount, 2, "step_count", "steps", "Simulation steps since start."},
+      {input::kStepsPending, 1, "steps_pending", "steps",
+       "Granted steps not yet run (lockstep mode)."},
+      {input::kOvenTemperature, 1, "oven_temperature", "0.01 K",
+       "Air temperature in the preheating oven."},
+      {input::kBeltTemperature, kPressZones, "belt_temperature[0..2]", "0.01 K",
+       "Belt temperature of each press zone."},
+      {input::kSheetOvenExit, 1, "sheet_oven_exit", "0.01 K", "Bottom sheet at the oven exit."},
+      {input::kSheetLaydown, 1, "sheet_laydown", "0.01 K",
+       "Bottom sheet just before the foam lay-down."},
+      {input::kFaceBottomPressExit, 1, "face_bottom_press_exit", "0.01 K",
+       "Bottom facing at the press exit."},
+      {input::kFaceTopPressExit, 1, "face_top_press_exit", "0.01 K",
+       "Top facing at the press exit."},
+      {input::kCorePressExit, 1, "core_press_exit", "0.01 K",
+       "Foam mid-plane at the press exit. Simulator only: no sensor reaches it on a real line."},
+      {input::kCureMinPressExit, 1, "cure_min_press_exit", "0.01 %",
+       "Gelling conversion at the least cured point through the thickness, at the press exit. "
+       "Simulator only."},
+      {input::kCureCorePressExit, 1, "cure_core_press_exit", "0.01 %",
+       "Gelling conversion at the mid-plane, at the press exit. Simulator only."},
+      {input::kOvenPower, 1, "oven_power", "10 W", "Oven heater power."},
+      {input::kPressPower, kPressZones, "press_power[0..2]", "10 W",
+       "Heater power of each press zone."},
+      {input::kLineSpeed, 1, "line_speed_actual", "mm/s", "Line speed after clamping."},
+      {input::kProducedLength, 2, "produced_length", "cm",
+       "Panel that has left the line since start."},
+      {input::kOverruns, 1, "overruns", "steps",
+       "Steps that finished after their deadline (free-running mode)."},
+      {input::kWorstLateness, 1, "worst_lateness", "0.1 ms", "Largest lateness of a step so far."},
+  }};
+  return map;
+}
+
+namespace {
+
+template <std::size_t N>
+void print_table(std::ostream& out, const std::array<RegisterInfo, N>& map) {
+  out << "| Address | Name | Unit | Description |\n|---|---|---|---|\n";
+  for (const RegisterInfo& r : map) {
+    out << "| " << r.address;
+    if (r.width > 1) out << " to " << r.address + r.width - 1;
+    out << " | `" << r.name << "` | " << r.unit << " | " << r.description << " |\n";
+  }
+}
+
+}  // namespace
+
+void print_markdown(std::ostream& out) {
+  out << "# Register map\n\n"
+         "Version "
+      << kMapVersion
+      << ". Written by `plant_server --print-register-map`, do not edit by hand.\n\n"
+         "The plant is a Modbus TCP server. This map is the contract between the plant and\n"
+         "everything that talks to it: controller, gateway, test scenarios and the ESP32.\n\n"
+         "- A register holds an unsigned 16-bit integer: the value in the unit given below,\n"
+         "  rounded and saturated to 0 to 65535.\n"
+         "- A 32-bit value takes two registers, high word first.\n"
+         "- Temperatures are absolute. 0.01 K reaches 655.35 K, far above anything on the line.\n"
+         "- Addresses are zero-based, as they appear in the protocol.\n\n"
+         "## Holding registers: commands\n\n"
+         "Read with function code 03, written with 06 or 16. A write of a value outside the\n"
+         "stated range is refused with exception 03 and changes nothing.\n\n";
+  print_table(out, holding_map());
+  out << "\n## Input registers: measurements\n\n"
+         "Read with function code 04. One read returns values from the same simulation step.\n\n";
+  print_table(out, input_map());
+  out << "\n## Running a test in lockstep\n\n"
+         "1. Start the plant with `--lockstep`, so it stands at step 0. Writing `run_mode` = 1\n"
+         "   to a running plant also works, but it stops at whatever step it had reached.\n"
+         "2. Write the commands for the next interval.\n"
+         "3. Write `step_grant` = N.\n"
+         "4. Read the input registers until `steps_pending` is 0 and `step_count` has grown by "
+         "N.\n\n"
+         "The plant then stands still at an exact step, so the same sequence of writes gives\n"
+         "the same measurements on every run.\n";
+}
+
+}  // namespace panel::reg

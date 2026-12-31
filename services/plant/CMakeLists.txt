@@ -38,6 +38,12 @@ add_library(panel_line
 target_include_directories(panel_line PUBLIC include)
 target_link_libraries(panel_line PRIVATE plant_options)
 
+# The service around it: register map, fixed-rate loop, Modbus TCP.
+find_package(Threads REQUIRED)
+add_library(plant_service
+  src/registers.cpp)
+target_link_libraries(plant_service PUBLIC panel_line Threads::Threads PRIVATE plant_options)
+
 add_executable(plant_headless apps/plant_headless.cpp)
 target_link_libraries(plant_headless PRIVATE panel_line plant_options)
 

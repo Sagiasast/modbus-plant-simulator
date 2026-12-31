@@ -15,6 +15,10 @@ include(GoogleTest)
 add_executable(plant_tests
   chemistry_test.cpp
   column_test.cpp
-  line_test.cpp)
-target_link_libraries(plant_tests PRIVATE panel_line plant_options GTest::gtest_main)
+  line_test.cpp
+  registers_test.cpp)
+target_link_libraries(plant_tests PRIVATE plant_service plant_options GTest::gtest_main)
+# The generated register map document is checked against the code.
+target_compile_definitions(plant_tests PRIVATE
+  PANEL_REGISTER_MAP_DOC="${PROJECT_SOURCE_DIR}/../../docs/register-map.md")
 gtest_discover_tests(plant_tests)
