@@ -30,6 +30,12 @@ if(PLANT_TSAN)
   target_link_options(plant_options INTERFACE -fsanitize=thread)
 endif()
 
+# The model: pure computation, no I/O, no threads.
+add_library(panel_line
+  src/column.cpp)
+target_include_directories(panel_line PUBLIC include)
+target_link_libraries(panel_line PRIVATE plant_options)
+
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

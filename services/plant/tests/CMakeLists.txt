@@ -11,3 +11,8 @@ if(NOT GTest_FOUND)
   FetchContent_MakeAvailable(googletest)
 endif()
 include(GoogleTest)
+
+add_executable(plant_tests
+  column_test.cpp)
+target_link_libraries(plant_tests PRIVATE panel_line plant_options GTest::gtest_main)
+gtest_discover_tests(plant_tests)
