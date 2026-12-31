@@ -43,12 +43,16 @@ find_package(Threads REQUIRED)
 add_library(plant_service
   src/exchange.cpp
   src/modbus.cpp
+  src/modbus_server.cpp
   src/registers.cpp
   src/runner.cpp)
 target_link_libraries(plant_service PUBLIC panel_line Threads::Threads PRIVATE plant_options)
 
 add_executable(plant_headless apps/plant_headless.cpp)
 target_link_libraries(plant_headless PRIVATE panel_line plant_options)
+
+add_executable(plant_server apps/plant_server.cpp)
+target_link_libraries(plant_server PRIVATE plant_service plant_options)
 
 include(CTest)
 if(BUILD_TESTING)
