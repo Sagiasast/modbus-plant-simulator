@@ -1,0 +1,222 @@
+# panel-line-sim
+
+A real-time thermal simulator of a continuous sandwich-panel line: two steel
+sheets are preheated, polyurethane foam is laid between them, and the panel
+cures in a heated double-belt press.
+
+It is built as a set of small services: a C++20 plant model, a controller that
+only sees the plant over the network, a Go gateway, Python test scenarios and
+a Qt dashboard.
+
+Status: **step 2 of 5**. The plant model with its foam chemistry runs as a
+service: a fixed-rate loop with its commands and measurements on Modbus TCP.
+
+![Side view of the line: coils, preheating oven, foam lay-down, double-belt press, saw](docs/line.svg)
+
+The line is a generic one. Dimensions, coefficients and reaction rates are
+typical values, not those of a particular manufacturer or foam system.
+
+## Services
+
+| Service | Language | Role | Status |
+|---|---|---|---|
+| `services/plant` | C++20 | Line model, fixed-rate loop, Modbus TCP server | done |
+| `services/controller` | C++20 | Temperature loops for oven and belts, line speed, Modbus TCP client | step 3 |
+| `services/gateway` | Go | Records telemetry, serves REST and WebSocket to the dashboard and the tests, injects faults | step 3 |
+| `tests/sil` | Python | Software-in-the-loop: pytest scenarios against the running containers | step 3 |
+| `services/dashboard` | Qt/QML | Line view with oven, belt and product temperatures, runs natively | step 4 |
+| `firmware/esp32` | C++ | The controller on hardware, Modbus RTU over RS485 | step 5 |
+
+The plant and the controller stay in C++ because they run the timed loops. Go
+is used where the work is concurrent I/O with no deadline.
+
+## The model
+
+**Tracked cross-sections.** The product is followed as it travels: a
+cross-section enters every 0.5 m, moves with the line speed and exchanges heat
+with whatever station it is in. Conduction along the line is ignored, the
+moving product carries heat orders of magnitude faster.
+
+**Before the foam: two bare sheets.** A 0.5 mm sheet is uniform through its
+thickness, so each one is a single heat capacity $C = \rho c d$ per unit area,
+heated from both faces:
+
+$$
+C \frac{dT}{dt} = 2 h \, (T_{air} - T)
+$$
+
+**After the foam: a 1D column through the panel.** Conduction in the foam core
+on 41 nodes, with each steel facing lumped into its end node:
+
+$$
+\rho c \frac{\partial T}{\partial t} = k \frac{\partial^2 T}{\partial z^2} + S,
+\qquad
+C_{skin} \frac{dT_{face}}{dt} = h \, (T_{ext} - T_{face}) - q_{foam}
+$$
+
+$T_{ext}$ is the belt temperature inside the press and the hall temperature
+after it. $S$ is the heat of the foam reactions.
+
+**Foam chemistry.** Every foam node carries four numbers: the conversion of
+the polyol $X_g$, of the water $X_w$, the trimerised share of the isocyanate
+$X_t$, and the share of the blowing agent that has boiled off. Three reactions
+compete for the isocyanate groups, each with an Arrhenius rate constant
+$k = A \, e^{-E/RT}$:
+
+$$
+\frac{dX_g}{dt} = k_g \, c_{NCO} \, (1 - X_g), \qquad
+\frac{dX_w}{dt} = k_w \, c_{NCO} \, (1 - X_w), \qquad
+\frac{dn_t}{dt} = k_t \, n_{NCO}
+$$
+
+| Reaction | Chemistry | In the recipe |
+|---|---|---|
+| Gelling | isocyanate + polyol → urethane | builds the polymer, main heat source |
+| Blowing | isocyanate + water → urea + CO₂ | gas and heat |
+| Trimerisation | 3 isocyanate → isocyanurate | PIR only, starts once the foam is hot |
+
+The pentane does not react. It boils off across a temperature range and takes
+its latent heat out of the foam. Catalysts are not species, they are what sets
+the prefactors $A$. Surfactant and flame retardant only count as mass.
+
+Two recipes are built in: `Recipe::pur()` (polyether polyol, index 1.2) and
+`Recipe::pir()` (polyester polyol, index 2.5, with trimerisation). In an
+adiabatic cup test from 22 °C they gel after about 50 s and end at 151 °C and
+181 °C. **The rate constants are illustrative.** They give realistic times and
+temperatures but belong to no real product, and have to be fitted to a cup
+test of the actual foam system.
+
+**Equipment.** The oven and each of the three press zones are one thermal mass
+with a heater, a loss to the hall and the heat exchanged with the product.
+
+Conduction and the equipment are integrated with backward Euler and are stable
+for any step. The reactions take the temperature from the start of the step,
+which is accurate for steps well below a second, the range a real-time loop
+runs at.
+
+Assumptions to know about: radiation is folded into the heat-transfer
+coefficients (it is small at these temperatures), the foam has its final
+thickness and properties from the lay-down on (the rise is roadmap step 1d),
+and a press zone is one temperature although real slat belts circulate through
+the whole press.
+
+## Reference run
+
+100 mm PUR panel at 6 m/min, oven at 60 °C, belts at 55, 60 and 60 °C, started
+from a cold line. The proportional thermostats in `plant_headless` stand in
+for the controller service until step 3.
+
+![Equipment heat-up, product temperatures and cure along the line](docs/run.png)
+
+- The sheets leave the oven at 54 to 56 °C and reach the foam at about 47 °C.
+- The foam mid-plane heats itself to 151 °C within the first 10 m of the press
+  and stays there. Almost none of that heat reaches the facings during the
+  4 minutes in the press, the foam insulates its own core.
+- The mid-plane is fully cured early. The foam next to the facings sits at
+  belt temperature, reacts more slowly and is 91 % cured at the press exit.
+  That layer is what the belt temperature and the line speed have to get right.
+- From the second press zone on the panel heats the belts. Their heaters drop
+  below 1 kW, and with the PIR recipe the last zone drifts above its setpoint
+  with the heater off: it would need cooling.
+
+Run the PIR foam with `--recipe pir`, or the conduction-only model with
+`--recipe none`.
+
+## The plant service
+
+`plant_server` steps the model every 100 ms and serves Modbus TCP on port 1502.
+The [register map](docs/register-map.md) is the contract for everything that
+talks to it, and [the design note](docs/step2-design.md) explains the choices.
+
+Two threads share one small object. The main thread runs the loop and is the
+only one that touches the model. The network thread serves the clients. They
+meet in an exchange of two register images and nowhere else.
+
+There are two run modes:
+
+- **Free running.** The plant follows the clock on an absolute schedule, so
+  sleep jitter does not add up to drift. Late steps are counted and reported.
+  `time_scale` runs simulated time faster or slower.
+- **Lockstep.** The plant runs exactly the steps a client grants and then
+  stands still. Tests use this: the same writes give the same measurements on
+  every run, and an hour of line time takes a few seconds.
+
+Everything starts switched off. If the controller writes no command for longer
+than `comm_timeout`, the plant forces its heaters off by itself, as remote I/O
+does on a real line. Reads do not count as a sign of life.
+
+```sh
+./build/plant_server --lockstep &
+python3 tools/modbus_probe.py write line_speed 100
+python3 tools/modbus_probe.py write press_heater 10000 10000 10000
+python3 tools/modbus_probe.py lockstep 3000      # five simulated minutes
+```
+
+The Modbus protocol is written by hand on plain sockets: four function codes,
+one `poll()` loop for all clients, no library.
+
+## Build, test, run
+
+```sh
+cmake -S services/plant -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+
+./build/plant_headless --out out        # batch run with built-in thermostats
+python3 tools/plot_run.py out
+
+./build/plant_server                    # the service, free running
+python3 tools/modbus_probe.py status
+```
+
+Or in a container:
+
+```sh
+docker compose build     # compiles and runs the tests inside the image
+docker compose up        # plant_server on localhost:1502
+python3 tools/modbus_probe.py status
+```
+
+## What the tests check
+
+| Test | Reference |
+|---|---|
+| Column, convective faces | series solution, within 0.02 K |
+| Column, steady state | series resistance of contact, foam and air |
+| Column, steel facing | lumped exponential response |
+| Column, source term | uniform heating at the rate $S / \rho c$ |
+| Column, convergence | first order in time, second order in space |
+| Chemistry, isothermal gelling | closed-form second-order kinetics, within 1e-4 |
+| Chemistry, cup test | ends at the adiabatic temperature, within 0.05 K for PUR |
+| Chemistry, heat | returned heat equals the enthalpy of what reacted and boiled |
+| Chemistry, bounds | conversions and isocyanate stay valid for any step size |
+| Line, sheets in oven and gap | analytic profile along the line, within 0.05 K |
+| Line, first law | equipment and product budgets close to 1e-9, reaction heat included |
+| Line, determinism | two runs give bit-identical states |
+| Line, real time | `step()` makes zero heap allocations |
+| Registers | scaling, saturation, word order; the generated document matches the code |
+| Modbus protocol | byte-exact responses, every exception path, refused writes change nothing |
+| Runner, schedule | exact deadlines with an injected clock: no drift, overruns, re-anchoring |
+| Runner, lockstep | exactly the granted steps; the same script gives identical registers |
+| Runner, timeout | heaters drop out when requests stop and return with the next one |
+| Server | real TCP: split and merged frames, garbage, vanishing clients, client limit |
+| Service, real time | loop and protocol handler make zero heap allocations |
+
+CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
+UBSan and ThreadSanitizer, drives the running service with the Python client,
+and builds the container image.
+
+## Roadmap
+
+1. Plant model and unit tests. **Done.**
+   - 1b. Elmer reference: 2D cross-sections that the 1D model cannot resolve,
+     the ribs of a profiled roof panel and the side joint. Fit the effective
+     coefficients to it and keep the curves as regression data for CI.
+   - 1c. Foam chemistry at fixed foam thickness. **Done.**
+   - 1d. Foam rise: density, thickness and conductivity follow the gas that
+     the blowing reaction and the pentane produce. Fit the rate constants to
+     cup-test data of a real foam system.
+2. Fixed-rate loop and Modbus TCP server in the plant. **Done.**
+3. Controller, Go gateway, Python SIL scenarios in CI.
+4. Qt/QML dashboard.
+5. ESP32 controller over RS485, hardware in the loop.
