@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  plant:
+    name: plant (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cxx: g++, flags: "" }
+          - { name: clang, cxx: clang++, flags: "" }
+          - { name: gcc-sanitizers, cxx: g++, flags: "-DPLANT_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo" }
+          - { name: gcc-thread-sanitizer, cxx: g++, flags: "-DPLANT_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build libgtest-dev
+      - name: Configure
+        run: >
+          cmake -S services/plant -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DPLANT_WERROR=ON ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Batch run
+        run: ./build/plant_headless --hours 0.5 --out out
+      - name: Service run, driven by the Python client
+        run: |
+          ./build/plant_server --port 15020 --lockstep &
+          server=$!
+          sleep 1
+          python3 tools/modbus_probe.py --port 15020 write line_speed 100
+          python3 tools/modbus_probe.py --port 15020 lockstep 600
+          kill "$server"
+
+  images:
+    name: container images
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build
