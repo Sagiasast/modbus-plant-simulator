@@ -1,6 +1,5 @@
 build/
 out/
-docs/
 __pycache__/
 *.pyc
 .venv/

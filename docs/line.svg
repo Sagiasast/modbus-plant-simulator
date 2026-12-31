@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="560" viewBox="0 0 380 280" role="img" font-family="Helvetica, Arial, sans-serif">
+<title>Side view of a continuous sandwich-panel line</title>
+<desc>Two steel sheets unwind from coils on the left, pass through a preheating oven, receive liquid foam between them, and travel through a heated double-belt press where the foam fills the gap, before a saw cuts the panel. Warm colours mark the heated stages.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1 L8 5 L2 9" fill="none" stroke="#5E5E5E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<rect x="0.5" y="0.5" width="379" height="279" rx="8" fill="#FFFFFF" stroke="#D1D1D1" stroke-width="0.5"/>
+<text x="190" y="40" text-anchor="middle" font-size="12" fill="#5E5E5E">Line direction</text>
+<line x1="150" y1="52" x2="230" y2="52" stroke="#5E5E5E" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="80" y="70" width="70" height="100" rx="4" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5" stroke-dasharray="4 3"/>
+<circle cx="40" cy="90" r="14" fill="#EFEFEF" stroke="#5E5E5E" stroke-width="0.5"/>
+<circle cx="40" cy="150" r="14" fill="#EFEFEF" stroke="#5E5E5E" stroke-width="0.5"/>
+<rect x="214" y="121" width="131" height="28" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<circle cx="188" cy="124" r="2.5" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<circle cx="188" cy="134" r="2.5" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<circle cx="188" cy="143" r="2.5" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<rect x="182" y="100" width="12" height="16" rx="2" fill="#EFEFEF" stroke="#5E5E5E" stroke-width="0.5"/>
+<path d="M54 90 L198 90 L214 120 L345 120" fill="none" stroke="#2C2C2C" stroke-width="1.5"/>
+<line x1="54" y1="150" x2="345" y2="150" stroke="#2C2C2C" stroke-width="1.5"/>
+<rect x="214" y="94" width="116" height="22" rx="11" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+<rect x="214" y="154" width="116" height="22" rx="11" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+<line x1="352" y1="104" x2="352" y2="166" stroke="#2C2C2C" stroke-width="1" stroke-dasharray="3 3"/>
+<g stroke="#878787" stroke-width="0.5" stroke-dasharray="2 2">
+<line x1="40" y1="166" x2="40" y2="194"/>
+<line x1="188" y1="152" x2="188" y2="194"/>
+<line x1="352" y1="168" x2="352" y2="194"/>
+<line x1="115" y1="172" x2="115" y2="220"/>
+<line x1="272" y1="178" x2="272" y2="220"/>
+</g>
+<g font-size="12" fill="#5E5E5E">
+<text x="26" y="208">Steel coils</text>
+<text x="188" y="208" text-anchor="middle">Foam mix</text>
+<text x="352" y="208" text-anchor="middle">Saw</text>
+<text x="115" y="254" text-anchor="middle">Sheets to 30–60 °C</text>
+<text x="272" y="254" text-anchor="middle">Belts at 40–70 °C</text>
+</g>
+<g font-size="14" font-weight="500" fill="#2C2C2C">
+<text x="115" y="236" text-anchor="middle">Preheating oven</text>
+<text x="272" y="236" text-anchor="middle">Double-belt press</text>
+</g>
+</svg>
