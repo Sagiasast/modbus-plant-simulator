@@ -1,0 +1,8 @@
+build/
+out/
+docs/
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+compile_commands.json
