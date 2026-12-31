@@ -40,6 +40,44 @@ jobs:
           python3 tools/modbus_probe.py --port 15020 lockstep 600
           kill "$server"
 
+  controller:
+    name: controller (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cxx: g++, flags: "" }
+          - { name: clang, cxx: clang++, flags: "" }
+          - { name: gcc-sanitizers, cxx: g++, flags: "-DCONTROLLER_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build libgtest-dev
+      - name: Configure
+        run: >
+          cmake -S services/controller -B build-controller -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCONTROLLER_WERROR=ON ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build-controller
+      - name: Test
+        run: ctest --test-dir build-controller --output-on-failure
+
+  sil:
+    name: software in the loop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Build the plant
+        run: cmake -S services/plant -B build -G Ninja -DBUILD_TESTING=OFF && cmake --build build
+      - name: Build the controller
+        run: cmake -S services/controller -B build-controller -G Ninja -DBUILD_TESTING=OFF && cmake --build build-controller
+      - name: Scenarios, plant and controller as processes
+        run: python3 -m unittest discover -s tests/sil -v
+
   images:
     name: container images
     runs-on: ubuntu-24.04

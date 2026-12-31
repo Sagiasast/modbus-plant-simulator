@@ -1,8 +1,15 @@
-# One container per service. Only the plant exists so far, the others join in
-# the order of the roadmap in README.md:
-#   controller (C++), gateway (Go), sil-tests (Python)
+# One container per service. The gateway (Go) joins next, see the roadmap in
+# README.md.
 services:
   plant:
     build: ./services/plant
     ports:
       - "1502:1502"  # Modbus TCP, see docs/register-map.md
+
+  controller:
+    build:
+      context: ./services  # needs the plant's register map header
+      dockerfile: controller/Dockerfile
+    command: ["--host", "plant"]
+    depends_on:
+      - plant

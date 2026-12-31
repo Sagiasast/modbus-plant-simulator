@@ -8,8 +8,10 @@ It is built as a set of small services: a C++20 plant model, a controller that
 only sees the plant over the network, a Go gateway, Python test scenarios and
 a Qt dashboard.
 
-Status: **step 2 of 5**. The plant model with its foam chemistry runs as a
-service: a fixed-rate loop with its commands and measurements on Modbus TCP.
+Status: **step 3 of 5, in progress**. The plant model with its foam chemistry
+runs as a service on Modbus TCP, and the controller holds the oven and belt
+temperatures over that link. Scenarios run the two together. The gateway is
+next.
 
 ![Side view of the line: coils, preheating oven, foam lay-down, double-belt press, saw](docs/line.svg)
 
@@ -21,9 +23,9 @@ typical values, not those of a particular manufacturer or foam system.
 | Service | Language | Role | Status |
 |---|---|---|---|
 | `services/plant` | C++20 | Line model, fixed-rate loop, Modbus TCP server | done |
-| `services/controller` | C++20 | Temperature loops for oven and belts, line speed, Modbus TCP client | step 3 |
+| `services/controller` | C++20 | Temperature loops for oven and belts, line speed, Modbus TCP client | done |
 | `services/gateway` | Go | Records telemetry, serves REST and WebSocket to the dashboard and the tests, injects faults | step 3 |
-| `tests/sil` | Python | Software-in-the-loop: pytest scenarios against the running containers | step 3 |
+| `tests/sil` | Python | Software-in-the-loop: scenarios against the plant and the controller as running processes | done for plant and controller |
 | `services/dashboard` | Qt/QML | Line view with oven, belt and product temperatures, runs natively | step 4 |
 | `firmware/esp32` | C++ | The controller on hardware, Modbus RTU over RS485 | step 5 |
 
@@ -103,8 +105,8 @@ the whole press.
 ## Reference run
 
 100 mm PUR panel at 6 m/min, oven at 60 °C, belts at 55, 60 and 60 °C, started
-from a cold line. The proportional thermostats in `plant_headless` stand in
-for the controller service until step 3.
+from a cold line. `plant_headless` is the batch tool: it has proportional
+thermostats built in and needs no controller.
 
 ![Equipment heat-up, product temperatures and cure along the line](docs/run.png)
 
@@ -155,6 +157,43 @@ python3 tools/modbus_probe.py lockstep 3000      # five simulated minutes
 The Modbus protocol is written by hand on plain sockets: four function codes,
 one `poll()` loop for all clients, no library.
 
+## The controller
+
+`controller` is a Modbus TCP client of the plant. Once per second of simulated
+time it reads the equipment temperatures, runs one PI loop for the oven and
+one for each press zone, and writes the heater commands and the line speed.
+[The design note](docs/step3-design.md) explains the choices.
+
+- **It controls temperatures, not cure.** Oven and belt temperatures are what
+  a real line measures. No sensor reaches into the foam, so the cure at the
+  press exit is not a feedback signal. It is what the setpoints are chosen
+  for, and what the scenarios judge a run by.
+- **It has no clock of its own.** The plant's step count says when a cycle is
+  due, and the time step of the control law is the simulated time that
+  passed. So it follows the plant at any time scale.
+- **In lockstep it owns time.** After writing its commands it grants the plant
+  one control period of steps and waits for them. Plant and controller
+  together are then repeatable bit for bit.
+- **It writes its commands every cycle**, changed or not. That is the sign of
+  life the plant's communication timeout watches. The controller sets that
+  timeout to 5 s when it connects.
+- **The control law is separate from the sockets.** PI loops, register codec
+  and cycle logic use no heap, no clock and no I/O, so the same code can run
+  on the ESP32 in step 5.
+
+The heaters can only heat. Where the curing foam warms a belt above its
+setpoint, the loop sits at 0 % and the belt stays warmer: the last zone runs
+0.65 K high at 9 m/min, and 2.95 K high with the PIR recipe.
+
+```sh
+./build/plant_server --lockstep &
+./build-controller/controller --until 5400      # 1.5 h of line time in seconds
+python3 tools/modbus_probe.py status
+```
+
+Setpoints are a fixed recipe on the command line, in the units of
+`plant_headless`: `--speed 0.1 --oven 333.15 --belts 328.15,333.15,333.15`.
+
 ## Build, test, run
 
 ```sh
@@ -162,18 +201,25 @@ cmake -S services/plant -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure
 
+cmake -S services/controller -B build-controller -G Ninja
+cmake --build build-controller
+ctest --test-dir build-controller --output-on-failure
+
+python3 -m unittest discover -s tests/sil -v   # plant and controller together
+
 ./build/plant_headless --out out        # batch run with built-in thermostats
 python3 tools/plot_run.py out
 
-./build/plant_server                    # the service, free running
+./build/plant_server &                  # the two services, against the clock
+./build-controller/controller
 python3 tools/modbus_probe.py status
 ```
 
-Or in a container:
+Or in containers:
 
 ```sh
-docker compose build     # compiles and runs the tests inside the image
-docker compose up        # plant_server on localhost:1502
+docker compose build     # compiles and runs the unit tests inside the images
+docker compose up        # plant on localhost:1502, controller attached to it
 python3 tools/modbus_probe.py status
 ```
 
@@ -201,10 +247,20 @@ python3 tools/modbus_probe.py status
 | Runner, timeout | heaters drop out when requests stop and return with the next one |
 | Server | real TCP: split and merged frames, garbage, vanishing clients, client limit |
 | Service, real time | loop and protocol handler make zero heap allocations |
+| PI loop | proportional and integral action, output limits, no wind-up at either limit |
+| Line controller | setpoints reached with under 0.5 K overshoot, held against load changes, heater off where the product heats |
+| Controller cycle | one cycle per period of plant steps, time step from the plant, grants in lockstep, restart and shutdown |
+| Modbus client | byte-exact requests, every refused response; real TCP against a stand-in server, timeouts |
+| Scenario, start-up | cold line to setpoints within 0.05 K, least cured point at least 0.90 at the press exit |
+| Scenario, repeatability | three runs of plant and controller give identical registers |
+| Scenario, controller loss | plant drops its heaters after the timeout, a new controller takes over |
+| Scenario, recipe change | hotter belts cure further, a faster line cures less |
+| Scenario, free running | controller follows the plant against the clock and stops with heaters off |
 
 CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
 UBSan and ThreadSanitizer, drives the running service with the Python client,
-and builds the container image.
+runs the scenarios with plant and controller as processes, and builds the
+container images.
 
 ## Roadmap
 
@@ -218,5 +274,9 @@ and builds the container image.
      cup-test data of a real foam system.
 2. Fixed-rate loop and Modbus TCP server in the plant. **Done.**
 3. Controller, Go gateway, Python SIL scenarios in CI.
+   - 3a. Controller: PI loops on oven and belt temperatures. **Done.**
+   - 3b. Scenarios for plant and controller. **Done.**
+   - 3c. Go gateway: telemetry, REST and WebSocket, fault injection.
+   - 3d. Setpoints chosen for a cure target instead of a fixed recipe.
 4. Qt/QML dashboard.
 5. ESP32 controller over RS485, hardware in the loop.
