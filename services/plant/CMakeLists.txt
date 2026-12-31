@@ -43,7 +43,8 @@ find_package(Threads REQUIRED)
 add_library(plant_service
   src/exchange.cpp
   src/modbus.cpp
-  src/registers.cpp)
+  src/registers.cpp
+  src/runner.cpp)
 target_link_libraries(plant_service PUBLIC panel_line Threads::Threads PRIVATE plant_options)
 
 add_executable(plant_headless apps/plant_headless.cpp)
