@@ -41,6 +41,8 @@ target_link_libraries(panel_line PRIVATE plant_options)
 # The service around it: register map, fixed-rate loop, Modbus TCP.
 find_package(Threads REQUIRED)
 add_library(plant_service
+  src/exchange.cpp
+  src/modbus.cpp
   src/registers.cpp)
 target_link_libraries(plant_service PUBLIC panel_line Threads::Threads PRIVATE plant_options)
 

@@ -16,6 +16,7 @@ add_executable(plant_tests
   chemistry_test.cpp
   column_test.cpp
   line_test.cpp
+  modbus_test.cpp
   registers_test.cpp)
 target_link_libraries(plant_tests PRIVATE plant_service plant_options GTest::gtest_main)
 # The generated register map document is checked against the code.
