@@ -5,8 +5,8 @@
 
 namespace panel::reg {
 
-const std::array<RegisterInfo, 7>& holding_map() noexcept {
-  static constexpr std::array<RegisterInfo, 7> map{{
+const std::array<RegisterInfo, 10>& holding_map() noexcept {
+  static constexpr std::array<RegisterInfo, 10> map{{
       {holding::kLineSpeed, 1, "line_speed", "mm/s",
        "Line speed command. The plant clamps it to its maximum."},
       {holding::kOvenHeater, 1, "oven_heater", "0.01 %", "Oven heater command, 0 to 10000."},
@@ -21,6 +21,12 @@ const std::array<RegisterInfo, 7>& holding_map() noexcept {
       {holding::kCommTimeout, 1, "comm_timeout", "0.1 s",
        "Simulated time without a write to `line_speed` or a heater command after which the "
        "heaters are forced off. Reads do not count. 0: never."},
+      {holding::kSetpointLineSpeed, 1, "setpoint_line_speed", "mm/s",
+       "Line speed the controller is asked to run. Kept by the plant, not used by it."},
+      {holding::kSetpointOven, 1, "setpoint_oven", "0.01 K",
+       "Oven temperature the controller is asked to hold. 0: not set yet."},
+      {holding::kSetpointBelt, kPressZones, "setpoint_belt[0..2]", "0.01 K",
+       "Belt temperature of each press zone the controller is asked to hold. 0: not set yet."},
   }};
   return map;
 }
@@ -124,9 +130,15 @@ void print_markdown(std::ostream& out) {
          "- A 32-bit value takes two registers, high word first.\n"
          "- Temperatures are absolute. 0.01 K reaches 655.35 K, far above anything on the line.\n"
          "- Addresses are zero-based, as they appear in the protocol.\n\n"
-         "## Holding registers: commands\n\n"
+         "## Holding registers: commands, settings and setpoints\n\n"
          "Read with function code 03, written with 06 or 16. A write of a value outside the\n"
-         "stated range is refused with exception 03 and changes nothing.\n\n";
+         "stated range is refused with exception 03 and changes nothing.\n\n"
+         "- Registers 0 to 4 are the commands. The controller writes them every cycle, and\n"
+         "  only a write to them counts as a sign of life for `comm_timeout`.\n"
+         "- Registers 5 to 8 are settings of the plant service.\n"
+         "- Registers 9 to 13 are the setpoints. The plant does not use them. It keeps them\n"
+         "  for the controller, which reads them every cycle, so they can be changed while\n"
+         "  the controller runs. Writing them is not a sign of life.\n\n";
   print_table(out, holding_map());
   out << "\n## Input registers: measurements\n\n"
          "Read with function code 04. One read returns values from the same simulation step.\n\n";
@@ -160,7 +172,8 @@ void print_go(std::ostream& out) {
          "const PressZones = "
       << kPressZones
       << "\n\n"
-         "// Holding registers: commands. Function codes 03, 06 and 16.\n\n";
+         "// Holding registers: commands, settings and setpoints. Function codes 03, 06\n"
+         "// and 16.\n\n";
   print_go_addresses(out, "Holding", holding_map());
   out << "// HoldingCount is the number of holding registers.\nconst HoldingCount = "
       << holding::kCount

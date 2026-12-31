@@ -33,9 +33,30 @@ temperature up to four minutes late: the press is 24 m long. A loop closed on
 it could not move to hardware and would be slow or unstable. Cure is what the
 setpoints are chosen for, and the scenarios assert it.
 
-**Setpoints are a fixed recipe.** Line speed, oven and three belt
-temperatures, given on the command line. Choosing them for a cure target, by a
-slow outer loop or by a model of the foam, is a later step.
+**Setpoints are a recipe, chosen by hand.** Line speed, oven and three belt
+temperatures. Choosing them for a cure target, by a slow outer loop or by a
+model of the foam, is a later step.
+
+**Setpoints live in the plant's registers.** Holding registers 9 to 13, new in
+register map version 2. The plant does nothing with them: it is the one
+Modbus server on the line, so it keeps them for the controller, which stays a
+pure client. That matters for step 5, where the controller is the master on an
+RS485 bus and could not be reached by anyone. On a real line they would sit in
+the PLC; here the plant plays the part of its register store.
+
+- The controller reads them before every cycle. New ones take effect with the
+  next cycle and the integrators keep their state, so a loop that is holding
+  its temperature is not disturbed by a change somewhere else.
+- The registers always show what the controller works to. It writes its own
+  there when the plant holds none, which is all zeros, or impossible ones,
+  outside 0 to 200 degC.
+- A recipe on the command line is written once, when the controller first
+  connects. After that, and after every reconnect, what the plant holds wins:
+  the operator's change is not undone by a link that came back.
+- A setpoint write is no sign of life. The plant's timeout only counts writes
+  to the commands, registers 0 to 4.
+- The controller works to the values as the registers hold them, 0.01 K and
+  1 mm/s, not to the digits of its command line.
 
 **PI with conditional integration.** A heat-up runs for 25 minutes at full
 power. The integral only moves while the output is inside 0..1, or when the
@@ -89,8 +110,10 @@ the two binaries as processes on a free port.
 
 ## Known limits
 
-- The controller cannot be given new setpoints while it runs. A recipe change
-  is a restart, which resets the integrators.
+- A change of setpoints in a lockstep run is not repeatable to the step: it
+  arrives when the gateway writes it, which is a matter of wall-clock time.
+  The scenarios set a recipe before the controller starts, or allow for it.
+- A setpoint steps to its new value. There is no ramp.
 - The line runs at recipe speed from the first second, also during heat-up.
   A real line would wait for its temperatures.
 - One plant, one unit id, IPv4 only.
@@ -110,11 +133,18 @@ the two binaries as processes on a free port.
 - `api` serves the store, and the fault of the `proxy`.
 - `proxy` forwards the controller's connection to the plant.
 
-**The gateway cannot write to the plant.** Its Modbus client only has the two
-read functions. This is by construction, not by discipline: a command write
-would feed the plant's communication timeout and hide a dead controller, and a
-step grant would break a lockstep run. A scenario checks that a run with the
-gateway attached gives the same registers as one without it.
+**The gateway cannot command the plant.** A command write would feed the
+plant's communication timeout and hide a dead controller, and a step grant
+would break a lockstep run. This is by construction, not by discipline: the
+connection that polls the plant cannot write at all, and the one that writes
+setpoints is opened with a range of registers and refuses every other address
+before a byte is sent. A scenario checks that a run with the gateway attached
+gives the same registers as one without it.
+
+**Setpoints are changed as a whole.** `PUT /api/setpoints` needs line speed,
+oven and all three belts, checks them, and writes the five registers in one
+request, so the controller never sees half a recipe. The answer is what was
+written; the controller takes it over with its next cycle.
 
 **Faults are injected on the controller's own connection.** The controller is
 pointed at the proxy instead of the plant. "cut" closes the forwarded
@@ -151,8 +181,6 @@ tools still carry their own copy of the addresses.
 - No authentication. Anyone who reaches port 8080 can cut the controller's
   link. Fine for a simulator on a developer machine, not beyond it.
 - The history is lost when the gateway restarts, unless `-csv` was given.
-- The gateway cannot change setpoints: the controller has no interface for
-  them yet.
 - WebSocket messages are not fragmented and not compressed, and there is no
   origin check.
 
@@ -160,6 +188,8 @@ tools still carry their own copy of the addresses.
 
 - `GET /api/state` for the first paint, `GET /api/ws` for live values, and
   `GET /api/history` to fill the charts after a reconnect.
+- `PUT /api/setpoints` to change the recipe. Every sample carries the
+  setpoints the plant holds, `null` until somebody has set them.
 - The field names of a sample are tested and are the interface.
 - `sample` is `null` and `plant.connected` is false until the plant was read.
 - `tests/sil/harness.py` starts a plant, a gateway and a controller in a few

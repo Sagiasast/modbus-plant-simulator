@@ -10,11 +10,21 @@ namespace control {
 
 inline constexpr std::size_t kPressZones = 3;
 
-/// What the controller is asked to hold. A fixed recipe per product.
+/// What the controller is asked to hold: the recipe of the product. It can be
+/// changed while the controller runs.
 struct Setpoints {
   double line_speed = 0.1;                                     ///< m/s, 6 m/min
   double oven = 333.15;                                        ///< K
   std::array<double, kPressZones> belt{328.15, 333.15, 333.15};  ///< K
+
+  friend constexpr bool operator==(const Setpoints&, const Setpoints&) = default;
+
+  /// Temperatures a line of this kind can be asked for: 0 to 200 degC.
+  [[nodiscard]] constexpr bool valid() const noexcept {
+    const auto in_range = [](double kelvin) { return kelvin >= 273.15 && kelvin <= 473.15; };
+    return line_speed >= 0.0 && in_range(oven) && in_range(belt[0]) && in_range(belt[1]) &&
+           in_range(belt[2]);
+  }
 };
 
 /// What the controller reads from the plant each cycle.
@@ -81,6 +91,10 @@ class LineController {
   }
 
   [[nodiscard]] constexpr const Setpoints& setpoints() const noexcept { return setpoints_; }
+
+  /// New setpoints from the next cycle on. The integrators keep their state:
+  /// a loop that is holding its temperature carries on from where it is.
+  constexpr void set_setpoints(const Setpoints& setpoints) noexcept { setpoints_ = setpoints; }
 
  private:
   Setpoints setpoints_;

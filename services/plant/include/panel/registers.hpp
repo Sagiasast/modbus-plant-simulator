@@ -20,10 +20,15 @@
 ///   - temperatures are absolute, in 0.01 K.
 namespace panel::reg {
 
-inline constexpr std::uint16_t kMapVersion = 1;
+inline constexpr std::uint16_t kMapVersion = 2;
 inline constexpr std::size_t kPressZones = 3;
 
-/// Holding registers, written by the controller (function codes 03, 06, 16).
+/// Holding registers (function codes 03, 06, 16): the commands the controller
+/// writes, the settings of the plant service, and the setpoints.
+///
+/// The setpoints are not used by the plant. It only keeps them: whoever
+/// operates the line writes them, the controller reads them every cycle.
+/// They are 0 until somebody has set them.
 namespace holding {
 inline constexpr std::uint16_t kLineSpeed = 0;
 inline constexpr std::uint16_t kOvenHeater = 1;
@@ -32,7 +37,10 @@ inline constexpr std::uint16_t kRunMode = 5;
 inline constexpr std::uint16_t kStepGrant = 6;
 inline constexpr std::uint16_t kTimeScale = 7;
 inline constexpr std::uint16_t kCommTimeout = 8;
-inline constexpr std::uint16_t kCount = 9;
+inline constexpr std::uint16_t kSetpointLineSpeed = 9;
+inline constexpr std::uint16_t kSetpointOven = 10;
+inline constexpr std::uint16_t kSetpointBelt = 11;  ///< first of kPressZones
+inline constexpr std::uint16_t kCount = 14;
 }  // namespace holding
 
 /// Input registers, measured by the plant (function code 04).
@@ -116,7 +124,7 @@ struct RegisterInfo {
   std::string_view description;
 };
 
-[[nodiscard]] const std::array<RegisterInfo, 7>& holding_map() noexcept;
+[[nodiscard]] const std::array<RegisterInfo, 10>& holding_map() noexcept;
 [[nodiscard]] const std::array<RegisterInfo, 20>& input_map() noexcept;
 
 /// The map as the Markdown document kept in docs/register-map.md.

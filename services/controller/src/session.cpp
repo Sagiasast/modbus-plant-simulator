@@ -19,6 +19,7 @@ Session::Session(PlantLink& link, LineController& controller, SessionConfig conf
 Session::Poll Session::poll() {
   InputImage raw{};
   link_.read_inputs(raw);
+  bool synced = false;
 
   if (!greeted_) {
     if (raw[reg::input::kMapVersion] != reg::kMapVersion) {
@@ -28,8 +29,10 @@ Session::Poll Session::poll() {
     }
     const std::uint16_t timeout = reg::encode(config_.comm_timeout, reg::kTimeoutScale);
     link_.write_holding(reg::holding::kCommTimeout, {&timeout, 1});
+    sync_setpoints(true);
     greeted_ = true;
     first_cycle_ = true;
+    synced = true;
   }
 
   const Measurements m = decode(raw);
@@ -41,6 +44,7 @@ Session::Poll Session::poll() {
 
   if (config_.until > 0.0 && m.sim_time >= config_.until) return Poll::Finished;
 
+  if (!synced) sync_setpoints(false);
   const double dt = first_cycle_ ? 0.0 : m.sim_time - cycle_time_;
   commands_ = controller_.update(m, dt > 0.0 ? dt : 0.0);
   const CommandImage image = encode(commands_);
@@ -57,6 +61,30 @@ Session::Poll Session::poll() {
   cycle_time_ = m.sim_time;
   ++cycles_;
   return Poll::Cycled;
+}
+
+void Session::publish_setpoints() {
+  const SetpointImage image = encode(controller_.setpoints());
+  link_.write_holding(reg::holding::kSetpointLineSpeed, image);
+  // Work to exactly what the registers say: they have a fixed resolution.
+  if (const auto published = decode(image)) controller_.set_setpoints(*published);
+}
+
+void Session::sync_setpoints(bool greeting) {
+  SetpointImage image{};
+  link_.read_holding(reg::holding::kSetpointLineSpeed, image);
+  const std::optional<Setpoints> held = decode(image);
+
+  if (greeting && config_.publish_setpoints) {
+    config_.publish_setpoints = false;  // once: later changes are the operator's
+    publish_setpoints();
+  } else if (!held || !held->valid()) {
+    // Nobody has set any, or they are impossible: show what is used instead.
+    publish_setpoints();
+  } else if (*held != controller_.setpoints()) {
+    controller_.set_setpoints(*held);
+    ++setpoint_changes_;
+  }
 }
 
 void Session::shut_down() {

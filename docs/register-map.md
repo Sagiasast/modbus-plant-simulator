@@ -1,6 +1,6 @@
 # Register map
 
-Version 1. Written by `plant_server --print-register-map`, do not edit by hand.
+Version 2. Written by `plant_server --print-register-map`, do not edit by hand.
 
 The plant is a Modbus TCP server. This map is the contract between the plant and
 everything that talks to it: controller, gateway, test scenarios and the ESP32.
@@ -11,10 +11,17 @@ everything that talks to it: controller, gateway, test scenarios and the ESP32.
 - Temperatures are absolute. 0.01 K reaches 655.35 K, far above anything on the line.
 - Addresses are zero-based, as they appear in the protocol.
 
-## Holding registers: commands
+## Holding registers: commands, settings and setpoints
 
 Read with function code 03, written with 06 or 16. A write of a value outside the
 stated range is refused with exception 03 and changes nothing.
+
+- Registers 0 to 4 are the commands. The controller writes them every cycle, and
+  only a write to them counts as a sign of life for `comm_timeout`.
+- Registers 5 to 8 are settings of the plant service.
+- Registers 9 to 13 are the setpoints. The plant does not use them. It keeps them
+  for the controller, which reads them every cycle, so they can be changed while
+  the controller runs. Writing them is not a sign of life.
 
 | Address | Name | Unit | Description |
 |---|---|---|---|
@@ -25,6 +32,9 @@ stated range is refused with exception 03 and changes nothing.
 | 6 | `step_grant` | steps | Write N to let the plant run N more steps in lockstep mode. Grants add up. Reads 0. |
 | 7 | `time_scale` | % | Speed of simulated time in free-running mode. 100: real time. 0: as fast as possible. |
 | 8 | `comm_timeout` | 0.1 s | Simulated time without a write to `line_speed` or a heater command after which the heaters are forced off. Reads do not count. 0: never. |
+| 9 | `setpoint_line_speed` | mm/s | Line speed the controller is asked to run. Kept by the plant, not used by it. |
+| 10 | `setpoint_oven` | 0.01 K | Oven temperature the controller is asked to hold. 0: not set yet. |
+| 11 to 13 | `setpoint_belt[0..2]` | 0.01 K | Belt temperature of each press zone the controller is asked to hold. 0: not set yet. |
 
 ## Input registers: measurements
 

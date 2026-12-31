@@ -1,6 +1,8 @@
 package plant
 
 import (
+	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -34,7 +36,7 @@ func referenceRegisters() (input, holding []uint16) {
 	input[registers.InputOverruns] = 3
 	input[registers.InputWorstLateness] = 12
 
-	holding = []uint16{100, 5422, 766, 188, 145, 1, 0, 100, 50}
+	holding = []uint16{100, 5422, 766, 188, 145, 1, 0, 100, 50, 100, 33315, 32815, 33315, 33315}
 	return input, holding
 }
 
@@ -73,8 +75,9 @@ func TestDecodesEveryRegister(t *testing.T) {
 			TimeScale:   1,
 			CommTimeout: 5,
 		},
+		Setpoints: &Setpoints{LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, 60, 60}},
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got\n%+v\nwant\n%+v", got, want)
 	}
 }
@@ -104,5 +107,61 @@ func TestRefusesAnIncompleteImage(t *testing.T) {
 	}
 	if _, err := Decode(input, holding[:3], time.Time{}); err == nil {
 		t.Fatal("short holding accepted")
+	}
+}
+
+// A plant that was just started holds zeros where the setpoints go.
+func TestSetpointsAreNullUntilSomebodySetsThem(t *testing.T) {
+	input, holding := referenceRegisters()
+	for i := registers.HoldingSetpointLineSpeed; i < registers.HoldingCount; i++ {
+		holding[i] = 0
+	}
+	got, err := Decode(input, holding, time.Time{})
+	if err != nil || got.Setpoints != nil {
+		t.Fatalf("%+v, %v", got.Setpoints, err)
+	}
+	// A stopped line with temperatures set is a real recipe.
+	holding[registers.HoldingSetpointOven] = 33315
+	if got, _ := Decode(input, holding, time.Time{}); got.Setpoints == nil || got.Setpoints.LineSpeed != 0 {
+		t.Fatalf("%+v", got.Setpoints)
+	}
+}
+
+func TestSetpointsGoToRegistersAndBack(t *testing.T) {
+	sp := Setpoints{LineSpeed: 0.15, Oven: 65, Belt: [3]float64{60, 65, 70.5}}
+	raw := sp.Registers()
+	if want := []uint16{150, 33815, 33315, 33815, 34365}; !reflect.DeepEqual(raw, want) {
+		t.Fatalf("registers %v, want %v", raw, want)
+	}
+	if back := SetpointsFromRegisters(raw); back == nil || *back != sp {
+		t.Fatalf("back %+v", back)
+	}
+	// What a register cannot hold is rounded, not cut off.
+	if raw := (Setpoints{Oven: 59.999}).Registers(); raw[1] != 33315 {
+		t.Fatalf("59.999 degC became %d", raw[1])
+	}
+}
+
+func TestSetpointsHaveARangeThatMakesSense(t *testing.T) {
+	good := Setpoints{LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, 60, 60}}
+	if err := good.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Setpoints{}).Validate(); err != nil { // a stopped line at 0 degC
+		t.Fatal(err)
+	}
+	nan := math.NaN()
+	bad := map[string]Setpoints{
+		"reverse":       {LineSpeed: -0.1, Oven: 60, Belt: good.Belt},
+		"far too fast":  {LineSpeed: 5, Oven: 60, Belt: good.Belt},
+		"oven on fire":  {LineSpeed: 0.1, Oven: 600, Belt: good.Belt},
+		"frozen belt":   {LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, -40, 60}},
+		"not a number":  {LineSpeed: 0.1, Oven: nan, Belt: good.Belt},
+		"speed missing": {LineSpeed: nan, Oven: 60, Belt: good.Belt},
+	}
+	for name, sp := range bad {
+		if sp.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

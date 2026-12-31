@@ -147,12 +147,19 @@ class Gateway:
         text = "&".join(f"{key}={value}" for key, value in query.items())
         return self.get("/api/history" + ("?" + text if text else ""))
 
-    def fault(self, mode: str, delay_ms: int = 0) -> dict:
-        """Put a fault on the controller's link: "none", "cut" or "delay"."""
-        body = json.dumps({"mode": mode, "delay_ms": delay_ms}).encode()
-        request = urllib.request.Request(self.url + "/api/fault", data=body, method="PUT")
+    def put(self, path: str, body: dict) -> dict:
+        """PUT a JSON body. A refusal raises urllib.error.HTTPError."""
+        request = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="PUT")
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.load(response)
+
+    def fault(self, mode: str, delay_ms: int = 0) -> dict:
+        """Put a fault on the controller's link: "none", "cut" or "delay"."""
+        return self.put("/api/fault", {"mode": mode, "delay_ms": delay_ms})
+
+    def set_setpoints(self, line_speed: float, oven: float, belts: list[float]) -> dict:
+        """A new recipe for the running line: m/s and degrees Celsius."""
+        return self.put("/api/setpoints", {"line_speed_m_s": line_speed, "oven_c": oven, "belt_c": belts})
 
 
 def eventually(condition, what: str, timeout: float = 30.0):

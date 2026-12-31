@@ -23,7 +23,11 @@ HOLDING = {
     "step_grant": 6,
     "time_scale": 7,
     "comm_timeout": 8,
+    "setpoint_line_speed": 9,
+    "setpoint_oven": 10,
+    "setpoint_belt": 11,  # three registers
 }
+HOLDING_COUNT = 14
 INPUT_COUNT = 27
 
 
@@ -153,8 +157,8 @@ def main() -> int:
             run_lockstep(client, args.steps)
         for key, value in decode(client.read_input(0, INPUT_COUNT)).items():
             print(f"{key:26} {value}")
-        holding = client.read_holding(0, 9)
-        print(f"{'commands (raw registers)':26} {holding}")
+        holding = client.read_holding(0, HOLDING_COUNT)
+        print(f"{'holding (raw registers)':26} {holding}")
     except ModbusError as error:
         print(f"modbus_probe: {error}", file=sys.stderr)
         return 1

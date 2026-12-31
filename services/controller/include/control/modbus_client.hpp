@@ -52,7 +52,7 @@ class TcpLink final : public PlantLink {
 
   void read_inputs(InputImage& out) override;
   void write_holding(std::uint16_t address, std::span<const std::uint16_t> values) override;
-  void read_holding(std::uint16_t address, std::span<std::uint16_t> out);
+  void read_holding(std::uint16_t address, std::span<std::uint16_t> out) override;
 
  private:
   /// Send a request and receive the response body. Returns its size.

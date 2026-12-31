@@ -89,7 +89,7 @@ class FakeServer {
  public:
   enum class Mode { Serve, Silent, HangUp };
 
-  std::array<std::uint16_t, 9> holding{};
+  std::array<std::uint16_t, 14> holding{};
   InputImage input{};
 
   explicit FakeServer(Mode mode = Mode::Serve) : mode_{mode} {

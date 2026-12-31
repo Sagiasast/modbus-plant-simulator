@@ -127,7 +127,7 @@ TEST(Modbus, RefusesAddressesOutsideTheMap) {
   EXPECT_EQ(ask(exchange, frame(1, 1, {0x04, 0x00, last, 0x00, 0x01})).size(), 11U);
   expect_exception(ask(exchange, frame(1, 1, {0x04, 0x00, last, 0x00, 0x02})), 0x04,
                    modbus::Exception::IllegalDataAddress);
-  expect_exception(ask(exchange, frame(1, 1, {0x03, 0x00, 0x09, 0x00, 0x01})), 0x03,
+  expect_exception(ask(exchange, frame(1, 1, {0x03, 0x00, 0x0E, 0x00, 0x01})), 0x03,
                    modbus::Exception::IllegalDataAddress);
   expect_exception(ask(exchange, frame(1, 1, {0x06, 0xFF, 0xFF, 0x00, 0x01})), 0x06,
                    modbus::Exception::IllegalDataAddress);
@@ -201,6 +201,18 @@ TEST(Exchange, OnlyAcceptedCommandWritesCountAsCommands) {
   fetched = exchange.fetch();
   EXPECT_EQ(fetched.commands, 2U);
   EXPECT_EQ(fetched.writes, 4U);
+
+  // New setpoints come from whoever operates the line, not from the
+  // controller. They must not keep the timeout quiet either.
+  ask(exchange, frame(9, 1, {0x10, 0x00, 0x09, 0x00, 0x05, 0x0A, 0x00, 0x64, 0x82, 0x23, 0x80,
+                             0x2F, 0x82, 0x23, 0x82, 0x23}));
+  fetched = exchange.fetch();
+  EXPECT_EQ(fetched.commands, 2U);
+  EXPECT_EQ(fetched.writes, 5U);
+  EXPECT_EQ(fetched.holding[reg::holding::kSetpointLineSpeed], 100);
+  EXPECT_EQ(fetched.holding[reg::holding::kSetpointOven], 33315);
+  EXPECT_EQ(fetched.holding[reg::holding::kSetpointBelt], 32815);
+  EXPECT_EQ(fetched.holding[reg::holding::kSetpointBelt + 2], 33315);
 }
 
 }  // namespace

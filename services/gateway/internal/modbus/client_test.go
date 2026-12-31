@@ -161,3 +161,87 @@ func TestGivesUpOnAPlantThatDoesNotAnswer(t *testing.T) {
 		t.Fatalf("waited %v", waited)
 	}
 }
+
+func TestBuildsAWriteRequestByteForByte(t *testing.T) {
+	var buf [maxFrameSize]byte
+	got := buildWrite(buf[:], 1, 9, []uint16{0x0064, 0x8223})
+	want := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x0B, 0x01, 0x10, 0x00, 0x09, 0x00, 0x02, 0x04, 0x00, 0x64, 0x82, 0x23}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got % X, want % X", got, want)
+	}
+	if err := checkWrite([]byte{0x10, 0x00, 0x09, 0x00, 0x02}, 9, 2); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string][]byte{
+		"refused":         {0x90, 0x03},
+		"another address": {0x10, 0x00, 0x08, 0x00, 0x02},
+		"another count":   {0x10, 0x00, 0x09, 0x00, 0x03},
+		"cut off":         {0x10, 0x00},
+	}
+	for name, body := range bad {
+		if checkWrite(body, 9, 2) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The gateway must never command the plant. A client that was not given a
+// range cannot write at all, and nothing even reaches the plant.
+func TestAClientFromDialCannotWrite(t *testing.T) {
+	p := startPlant(t)
+	c, err := Dial(p.Addr(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for address := uint16(0); address < registers.HoldingCount; address++ {
+		if err := c.WriteHolding(address, []uint16{1}); err != ErrWriteNotAllowed {
+			t.Fatalf("register %d: %v", address, err)
+		}
+	}
+	if requests, _ := p.Requests(); requests != 0 {
+		t.Fatalf("%d requests reached the plant", requests)
+	}
+}
+
+func TestAWriterWritesItsRangeAndNothingElse(t *testing.T) {
+	p := startPlant(t)
+	c, err := DialWriter(p.Addr(), time.Second, registers.HoldingSetpointLineSpeed, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if err := c.WriteHolding(registers.HoldingSetpointLineSpeed, []uint16{100, 33315, 32815, 33315, 33315}); err != nil {
+		t.Fatal(err)
+	}
+	if p.Holding(registers.HoldingSetpointOven) != 33315 || p.Holding(registers.HoldingSetpointBelt+2) != 33315 {
+		t.Fatal("the setpoints did not arrive")
+	}
+	if err := c.WriteHolding(registers.HoldingSetpointBelt, []uint16{33815}); err != nil { // part of the range
+		t.Fatal(err)
+	}
+
+	before, _ := p.Requests()
+	refused := map[string]func() error{
+		"a heater command": func() error { return c.WriteHolding(registers.HoldingOvenHeater, []uint16{10000}) },
+		"the line speed":   func() error { return c.WriteHolding(registers.HoldingLineSpeed, []uint16{100}) },
+		"a step grant":     func() error { return c.WriteHolding(registers.HoldingStepGrant, []uint16{10}) },
+		"the comm timeout": func() error { return c.WriteHolding(registers.HoldingCommTimeout, []uint16{0}) },
+		"into the range":   func() error { return c.WriteHolding(registers.HoldingCommTimeout, []uint16{0, 100}) },
+		"out of the range": func() error { return c.WriteHolding(registers.HoldingSetpointBelt+2, []uint16{1, 2}) },
+		"everything":       func() error { return c.WriteHolding(0, make([]uint16, registers.HoldingCount)) },
+		"nothing":          func() error { return c.WriteHolding(registers.HoldingSetpointOven, nil) },
+	}
+	for name, write := range refused {
+		if write() == nil {
+			t.Errorf("%s: written", name)
+		}
+	}
+	if after, _ := p.Requests(); after != before {
+		t.Fatalf("%d refused writes reached the plant", after-before)
+	}
+	if p.Holding(registers.HoldingOvenHeater) != 0 || p.Holding(registers.HoldingStepGrant) != 0 {
+		t.Fatal("a register outside the range changed")
+	}
+}

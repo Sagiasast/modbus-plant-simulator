@@ -25,6 +25,8 @@ class PlantLink {
   virtual void read_inputs(InputImage& out) = 0;
   /// Write holding registers starting at `address`. @throws LinkError
   virtual void write_holding(std::uint16_t address, std::span<const std::uint16_t> values) = 0;
+  /// Read holding registers starting at `address`. @throws LinkError
+  virtual void read_holding(std::uint16_t address, std::span<std::uint16_t> out) = 0;
 };
 
 struct SessionConfig {
@@ -33,6 +35,10 @@ struct SessionConfig {
   /// Written to the plant's `comm_timeout` [s]: without a command for this
   /// long the plant switches its heaters off by itself. 0 turns that off.
   double comm_timeout = 5.0;
+  /// Write the controller's own setpoints to the plant when it first
+  /// connects, whatever the plant holds. For a recipe given at start-up.
+  /// Otherwise setpoints the plant already holds are taken over.
+  bool publish_setpoints = false;
   /// Stop once the plant has reached this simulated time [s], leaving the
   /// commands as they are. 0: run until stopped. For test scenarios.
   double until = 0.0;
@@ -52,6 +58,11 @@ struct SessionConfig {
 ///
 /// **Commands are written every cycle**, changed or not. That write is the
 /// sign of life the plant's communication timeout watches.
+///
+/// **Setpoints live in the plant's registers.** The controller reads them
+/// before every cycle, so whoever operates the line can change them while it
+/// runs, and the registers always show what the controller is working to:
+/// it writes its own there if the plant has none, or holds impossible ones.
 class Session {
  public:
   enum class Poll {
@@ -78,8 +89,14 @@ class Session {
   [[nodiscard]] const Measurements& measurements() const noexcept { return last_; }
   [[nodiscard]] const Commands& commands() const noexcept { return commands_; }
   [[nodiscard]] std::uint64_t cycles() const noexcept { return cycles_; }
+  /// How often new setpoints were taken over from the plant.
+  [[nodiscard]] std::uint64_t setpoint_changes() const noexcept { return setpoint_changes_; }
 
  private:
+  /// Bring the controller and the plant's setpoint registers in line.
+  void sync_setpoints(bool greeting);
+  void publish_setpoints();
+
   PlantLink& link_;
   LineController& controller_;
   SessionConfig config_;
@@ -91,6 +108,7 @@ class Session {
   Measurements last_;
   Commands commands_;
   std::uint64_t cycles_ = 0;
+  std::uint64_t setpoint_changes_ = 0;
 };
 
 }  // namespace control

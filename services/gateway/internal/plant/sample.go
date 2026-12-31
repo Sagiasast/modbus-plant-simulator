@@ -40,6 +40,71 @@ type Sample struct {
 	Overruns        uint16                        `json:"overruns"`
 	WorstLatenessMs float64                       `json:"worst_lateness_ms"`
 	Commands        Commands                      `json:"commands"`
+	// What the controller is asked to hold. null until somebody has set them.
+	Setpoints *Setpoints `json:"setpoints"`
+}
+
+// Setpoints are the recipe of the line. The plant keeps them in holding
+// registers and the controller reads them every cycle, so they can be changed
+// while it runs.
+type Setpoints struct {
+	LineSpeed float64                       `json:"line_speed_m_s"`
+	Oven      float64                       `json:"oven_c"`
+	Belt      [registers.PressZones]float64 `json:"belt_c"`
+}
+
+// Limits of what can be asked for. The temperatures are the range the
+// controller accepts; the plant clamps the line speed to what the line can do.
+const (
+	MaxLineSpeed   = 1.0   // m/s
+	MinTemperature = 0.0   // degC
+	MaxTemperature = 200.0 // degC
+)
+
+// Validate reports the first setpoint that cannot be meant.
+func (s Setpoints) Validate() error {
+	if !(s.LineSpeed >= 0 && s.LineSpeed <= MaxLineSpeed) {
+		return fmt.Errorf("line_speed_m_s must be 0 to %g", MaxLineSpeed)
+	}
+	if !(s.Oven >= MinTemperature && s.Oven <= MaxTemperature) {
+		return fmt.Errorf("oven_c must be %g to %g", MinTemperature, MaxTemperature)
+	}
+	for _, belt := range s.Belt {
+		if !(belt >= MinTemperature && belt <= MaxTemperature) {
+			return fmt.Errorf("belt_c must be %g to %g", MinTemperature, MaxTemperature)
+		}
+	}
+	return nil
+}
+
+// Registers returns the setpoints as holding registers, starting at
+// registers.HoldingSetpointLineSpeed.
+func (s Setpoints) Registers() []uint16 {
+	kelvin := func(celsius float64) uint16 {
+		return uint16(math.Round((celsius + zeroCelsius) * registers.TemperatureScale))
+	}
+	out := []uint16{uint16(math.Round(s.LineSpeed * registers.SpeedScale)), kelvin(s.Oven)}
+	for _, belt := range s.Belt {
+		out = append(out, kelvin(belt))
+	}
+	return out
+}
+
+// SetpointsFromRegisters is the inverse of Registers. It returns nil if the
+// temperatures are all 0: nobody has set them yet.
+func SetpointsFromRegisters(raw []uint16) *Setpoints {
+	unset := true
+	for _, value := range raw[1:] {
+		unset = unset && value == 0
+	}
+	if unset {
+		return nil
+	}
+	s := &Setpoints{LineSpeed: float64(raw[0]) / registers.SpeedScale, Oven: celsius(raw[1])}
+	for z := range s.Belt {
+		s.Belt[z] = celsius(raw[2+z])
+	}
+	return s
 }
 
 // Commands are the holding registers: what the controller has asked for and
@@ -108,6 +173,8 @@ func Decode(input, holding []uint16, at time.Time) (Sample, error) {
 			TimeScale:   float64(holding[registers.HoldingTimeScale]) / registers.TimeScaleScale,
 			CommTimeout: float64(holding[registers.HoldingCommTimeout]) / registers.TimeoutScale,
 		},
+		Setpoints: SetpointsFromRegisters(
+			holding[registers.HoldingSetpointLineSpeed : registers.HoldingSetpointLineSpeed+2+registers.PressZones]),
 	}
 	for z := 0; z < registers.PressZones; z++ {
 		s.Belt[z] = celsius(input[registers.InputBeltTemperature+z])

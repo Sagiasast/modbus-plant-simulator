@@ -44,6 +44,8 @@ struct Options {
 void usage() {
   std::cout << "controller [--host NAME] [--port N]\n"
                "           [--speed M_PER_S] [--oven K] [--belts K,K,K]\n"
+               "           (given: written to the plant at start; not given: the\n"
+               "            setpoints the plant holds are used, if it has any)\n"
                "           [--period S] [--plant-step S] [--comm-timeout S]\n"
                "           [--until S] [--log-every S]\n";
 }
@@ -66,9 +68,12 @@ Options parse(int argc, char** argv) {
       o.port = static_cast<std::uint16_t>(port);
     } else if (key == "--speed") {
       o.setpoints.line_speed = std::stod(value);
+      o.session.publish_setpoints = true;
     } else if (key == "--oven") {
       o.setpoints.oven = std::stod(value);
+      o.session.publish_setpoints = true;
     } else if (key == "--belts") {
+      o.session.publish_setpoints = true;
       std::stringstream list{value};
       std::string item;
       std::size_t zone = 0;
@@ -102,8 +107,10 @@ Options parse(int argc, char** argv) {
   if (o.session.comm_timeout > 0.0 && o.session.comm_timeout < 2.0 * o.period) {
     throw std::invalid_argument{"--comm-timeout must be 0 or at least two control periods"};
   }
-  if (o.setpoints.line_speed < 0.0 || o.log_every < 0.0) {
-    throw std::invalid_argument{"--speed and --log-every must not be negative"};
+  if (o.log_every < 0.0) throw std::invalid_argument{"--log-every must not be negative"};
+  if (!o.setpoints.valid()) {
+    throw std::invalid_argument{
+        "--speed must not be negative, --oven and --belts must be 273.15 to 473.15 K"};
   }
   return o;
 }
@@ -135,6 +142,9 @@ int serve(const Options& o) {
     void write_holding(std::uint16_t address, std::span<const std::uint16_t> values) override {
       link->write_holding(address, values);
     }
+    void read_holding(std::uint16_t address, std::span<std::uint16_t> out) override {
+      link->read_holding(address, out);
+    }
   } current{link};
   Session session{current, controller, o.session};
 
@@ -144,9 +154,17 @@ int serve(const Options& o) {
 
   std::printf("controller: plant at %s:%u, period %.1f s (%u steps)\n", o.host.c_str(),
               static_cast<unsigned>(o.port), o.period, static_cast<unsigned>(o.session.period_steps));
-  std::printf("controller: line %.3f m/s, oven %.2f K, belts %.2f %.2f %.2f K\n",
-              o.setpoints.line_speed, o.setpoints.oven, o.setpoints.belt[0], o.setpoints.belt[1],
-              o.setpoints.belt[2]);
+  // The setpoints live in the plant's registers and can change while the
+  // controller runs. Say so whenever they are not what was last reported.
+  Setpoints reported{.line_speed = -1.0};
+  const auto report_setpoints = [&] {
+    const Setpoints& s = controller.setpoints();
+    if (s == reported) return;
+    std::printf("controller: setpoints: line %.3f m/s, oven %.2f K, belts %.2f %.2f %.2f K\n",
+                s.line_speed, s.oven, s.belt[0], s.belt[1], s.belt[2]);
+    std::fflush(stdout);
+    reported = s;
+  };
   std::fflush(stdout);
 
   bool finished = false;
@@ -169,6 +187,7 @@ int serve(const Options& o) {
         announce = false;
         complained = false;
       }
+      report_setpoints();
       switch (result) {
         case Session::Poll::Finished:
           finished = true;

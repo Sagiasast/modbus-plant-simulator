@@ -25,6 +25,9 @@ const (
 type Server struct {
 	Store *telemetry.Store
 	Proxy *proxy.Proxy // nil if the gateway runs without one
+	// SetSetpoints writes new setpoints to the plant. nil if the gateway may
+	// not change them.
+	SetSetpoints func(plant.Setpoints) error
 }
 
 // State is the answer of GET /api/state.
@@ -42,6 +45,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/ws", s.stream)
 	mux.HandleFunc("GET /api/fault", s.getFault)
 	mux.HandleFunc("PUT /api/fault", s.putFault)
+	mux.HandleFunc("GET /api/setpoints", s.getSetpoints)
+	mux.HandleFunc("PUT /api/setpoints", s.putSetpoints)
 	return mux
 }
 
@@ -177,4 +182,59 @@ func (s *Server) putFault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.Proxy.Status())
+}
+
+// getSetpoints serves the setpoints the plant holds, as of the last read.
+func (s *Server) getSetpoints(w http.ResponseWriter, _ *http.Request) {
+	sample, ok := s.Store.Latest()
+	if !ok || sample.Setpoints == nil {
+		writeError(w, http.StatusNotFound, "no setpoints have been set yet")
+		return
+	}
+	writeJSON(w, http.StatusOK, sample.Setpoints)
+}
+
+// putSetpoints serves PUT /api/setpoints with a body like
+// {"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60]}. All three are
+// needed: a recipe is changed as a whole, in one write to the plant.
+//
+// The answer is what was written. The controller takes it over with its next
+// cycle, and GET /api/state shows it once the plant has been read again.
+func (s *Server) putSetpoints(w http.ResponseWriter, r *http.Request) {
+	if s.SetSetpoints == nil {
+		writeError(w, http.StatusNotFound, "this gateway may not change setpoints")
+		return
+	}
+	var body struct {
+		LineSpeed *float64   `json:"line_speed_m_s"`
+		Oven      *float64   `json:"oven_c"`
+		Belt      *[]float64 `json:"belt_c"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest,
+			`body must be JSON like {"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60]}`)
+		return
+	}
+	if body.LineSpeed == nil || body.Oven == nil || body.Belt == nil {
+		writeError(w, http.StatusBadRequest, "line_speed_m_s, oven_c and belt_c are all needed")
+		return
+	}
+	setpoints := plant.Setpoints{LineSpeed: *body.LineSpeed, Oven: *body.Oven}
+	if len(*body.Belt) != len(setpoints.Belt) {
+		writeError(w, http.StatusBadRequest, "belt_c needs one temperature per press zone")
+		return
+	}
+	copy(setpoints.Belt[:], *body.Belt)
+	if err := setpoints.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.SetSetpoints(setpoints); err != nil {
+		writeError(w, http.StatusBadGateway, "the plant did not take the setpoints: "+err.Error())
+		return
+	}
+	// Answer with what the registers now hold: they have a fixed resolution.
+	writeJSON(w, http.StatusOK, plant.SetpointsFromRegisters(setpoints.Registers()))
 }

@@ -141,6 +141,7 @@ func TestRecordsCSVWithOneHeader(t *testing.T) {
 	if err := r.Write(sample); err != nil {
 		t.Fatal(err)
 	}
+	sample.Setpoints = &plant.Setpoints{LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, 60, 60}}
 	if err := r.Write(sample); err != nil {
 		t.Fatal(err)
 	}
@@ -150,11 +151,17 @@ func TestRecordsCSVWithOneHeader(t *testing.T) {
 	}
 	want := "2026-12-31T12:00:00Z,5400.0,54000,1,0,60.00,55.00,60.00,60.01,0.00,0.00,0.00,0.00,0.00," +
 		"0.9036,1.0000,16.27,0.00,0.00,0.00,0.100,540.00,0.100,0.5422,0.0000,0.0000,0.0000"
-	if lines[1] != want {
-		t.Fatalf("got\n%s\nwant\n%s", lines[1], want)
+	// Before anybody set a recipe the setpoint columns are empty.
+	if lines[1] != want+",,,,," {
+		t.Fatalf("got\n%s\nwant\n%s", lines[1], want+",,,,,")
+	}
+	if lines[2] != want+",0.100,60.00,55.00,60.00,60.00" {
+		t.Fatalf("got\n%s", lines[2])
 	}
 	// Every line has as many fields as the header.
-	if fields, header := strings.Count(lines[1], ","), strings.Count(lines[0], ","); fields != header {
-		t.Fatalf("%d fields under %d headings", fields+1, header+1)
+	for _, line := range lines[1:] {
+		if fields, header := strings.Count(line, ","), strings.Count(lines[0], ","); fields != header {
+			t.Fatalf("%d fields under %d headings", fields+1, header+1)
+		}
 	}
 }

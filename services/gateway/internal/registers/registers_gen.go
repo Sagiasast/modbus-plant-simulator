@@ -10,12 +10,13 @@
 package registers
 
 // MapVersion is the version of this register map.
-const MapVersion = 1
+const MapVersion = 2
 
 // PressZones is the number of press zones the map has room for.
 const PressZones = 3
 
-// Holding registers: commands. Function codes 03, 06 and 16.
+// Holding registers: commands, settings and setpoints. Function codes 03, 06
+// and 16.
 
 // HoldingLineSpeed [mm/s]: Line speed command. The plant clamps it to its maximum.
 const HoldingLineSpeed = 0
@@ -38,8 +39,17 @@ const HoldingTimeScale = 7
 // HoldingCommTimeout [0.1 s]: Simulated time without a write to `line_speed` or a heater command after which the heaters are forced off. Reads do not count. 0: never.
 const HoldingCommTimeout = 8
 
+// HoldingSetpointLineSpeed [mm/s]: Line speed the controller is asked to run. Kept by the plant, not used by it.
+const HoldingSetpointLineSpeed = 9
+
+// HoldingSetpointOven [0.01 K]: Oven temperature the controller is asked to hold. 0: not set yet.
+const HoldingSetpointOven = 10
+
+// HoldingSetpointBelt [0.01 K]: Belt temperature of each press zone the controller is asked to hold. 0: not set yet. First of 3 registers.
+const HoldingSetpointBelt = 11
+
 // HoldingCount is the number of holding registers.
-const HoldingCount = 9
+const HoldingCount = 14
 
 // Input registers: measurements. Function code 04.
 

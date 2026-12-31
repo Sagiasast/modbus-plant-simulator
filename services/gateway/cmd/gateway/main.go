@@ -2,9 +2,11 @@
 // through it.
 //
 // It reads the plant over Modbus TCP, keeps the recent history, and serves it
-// as REST and WebSocket to the dashboard and the test scenarios. It never
-// writes to the plant. To inject a fault it runs a proxy that the controller
-// connects through, and breaks that link on request.
+// as REST and WebSocket to the dashboard and the test scenarios. The only
+// thing it writes to the plant are the setpoints, which the plant keeps for
+// the controller. It never writes a command and never grants a step. To
+// inject a fault it runs a proxy that the controller connects through, and
+// breaks that link on request.
 package main
 
 import (
@@ -22,8 +24,11 @@ import (
 	"time"
 
 	"panel-line-sim/gateway/internal/api"
+	"panel-line-sim/gateway/internal/modbus"
+	"panel-line-sim/gateway/internal/plant"
 	"panel-line-sim/gateway/internal/poller"
 	"panel-line-sim/gateway/internal/proxy"
+	"panel-line-sim/gateway/internal/registers"
 	"panel-line-sim/gateway/internal/telemetry"
 )
 
@@ -52,6 +57,18 @@ func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath string, inter
 
 	store := telemetry.NewStore(history)
 	server := &api.Server{Store: store}
+	// A connection of its own for each change: they are rare, and it can
+	// write the setpoint registers and nothing else.
+	server.SetSetpoints = func(setpoints plant.Setpoints) error {
+		values := setpoints.Registers()
+		client, err := modbus.DialWriter(plantAddr, 2*time.Second,
+			registers.HoldingSetpointLineSpeed, uint16(len(values)))
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return client.WriteHolding(registers.HoldingSetpointLineSpeed, values)
+	}
 
 	var recorder *telemetry.Recorder
 	if csvPath != "" {

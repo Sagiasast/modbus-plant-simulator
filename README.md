@@ -191,8 +191,16 @@ setpoint, the loop sits at 0 % and the belt stays warmer: the last zone runs
 python3 tools/modbus_probe.py status
 ```
 
-Setpoints are a fixed recipe on the command line, in the units of
-`plant_headless`: `--speed 0.1 --oven 333.15 --belts 328.15,333.15,333.15`.
+**Setpoints can be changed while the controller runs.** They live in five
+holding registers of the plant. The controller reads them before every cycle,
+and its loops carry on from where they are: a restart is not needed and no
+integrator is reset. The gateway writes them on request, see below.
+
+A recipe can also be given at start, in the units of `plant_headless`:
+`--speed 0.1 --oven 333.15 --belts 328.15,333.15,333.15`. It is then written to
+the plant. Without one the controller takes over what the plant holds, or
+writes its defaults if nobody has set any. Setpoints outside 0 to 200 °C are
+refused, and the controller writes back the ones it uses.
 
 ## The gateway
 
@@ -207,14 +215,18 @@ in memory, and serves it over HTTP on port 8080.
 | `GET /api/ws` | WebSocket: the newest sample at once, then every new one |
 | `GET /api/fault` | The fault on the controller's link |
 | `PUT /api/fault` | Set it: `{"mode":"none"}`, `{"mode":"cut"}` or `{"mode":"delay","delay_ms":500}` |
+| `GET /api/setpoints` | The setpoints the plant holds |
+| `PUT /api/setpoints` | A new recipe: `{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60]}` |
 | `GET /healthz` | The gateway is up |
 
 A sample is every measurement and command in engineering units: degrees
 Celsius, kW, heater commands and cure as fractions.
 
-- **It never writes to the plant.** Its Modbus client has no write functions.
-  A write would look like a live controller to the plant's timeout, and a step
-  grant would break a lockstep run.
+- **It never commands the plant.** The only registers it can write are the
+  five setpoints, and its Modbus client refuses any other address before a
+  byte is sent. A command write would look like a live controller to the
+  plant's timeout, and a step grant would break a lockstep run. Setpoints are
+  neither: the plant only keeps them for the controller.
 - **Faults happen on the real path.** The controller connects to the plant
   through a proxy in the gateway, on port 1503. Cutting or delaying that link
   makes the real failure happen: the plant's timeout and the controller's
@@ -236,6 +248,7 @@ lockstep gives no new samples.
 ./build-gateway/gateway &
 ./build-controller/controller --port 1503 &      # through the gateway's proxy
 curl localhost:8080/api/state
+curl -X PUT -d '{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[60,65,65]}' localhost:8080/api/setpoints
 curl -X PUT -d '{"mode":"cut"}' localhost:8080/api/fault     # heaters drop after 5 s
 curl -X PUT -d '{"mode":"none"}' localhost:8080/api/fault    # the controller comes back
 ```
@@ -295,20 +308,23 @@ curl localhost:8080/api/state
 | PI loop | proportional and integral action, output limits, no wind-up at either limit |
 | Line controller | setpoints reached with under 0.5 K overshoot, held against load changes, heater off where the product heats |
 | Controller cycle | one cycle per period of plant steps, time step from the plant, grants in lockstep, restart and shutdown |
+| Controller setpoints | taken over from the plant, changed while running with integrators kept, impossible ones refused |
 | Modbus client | byte-exact requests, every refused response; real TCP against a stand-in server, timeouts |
 | Scenario, start-up | cold line to setpoints within 0.05 K, least cured point at least 0.90 at the press exit |
 | Scenario, repeatability | three runs of plant and controller give identical registers |
 | Scenario, controller loss | plant drops its heaters after the timeout, a new controller takes over |
 | Scenario, recipe change | hotter belts cure further, a faster line cures less |
 | Scenario, free running | controller follows the plant against the clock and stops with heaters off |
-| Gateway, Modbus | byte-exact requests, refused and missing responses, timeouts; never a write |
+| Gateway, Modbus | byte-exact requests, refused and missing responses, timeouts; writes only inside the range it was given |
 | Gateway, samples | every register decoded; another map version or a short image is refused |
 | Gateway, store | ring order, history by time and limit, a stuck subscriber is dropped without waiting |
 | Gateway, poller | one sample per change, a lost plant is reported and found again |
 | Gateway, proxy | passes through unchanged, cut drops and refuses, delay holds requests back |
-| Gateway, API | field names, history queries, fault requests; WebSocket handshake, stream, ping, close |
+| Gateway, API | field names, history queries, fault and setpoint requests; WebSocket handshake, stream, ping, close |
 | Scenario, watching | the gateway serves what the plant measures and does not change a lockstep run |
 | Scenario, link cut | the gateway cuts the link, the plant drops its heaters, the controller reconnects |
+| Scenario, recipe in production | new setpoints through the gateway are followed without a restart, the oven loop is not disturbed |
+| Scenario, recipe of the line | setpoints survive a controller restart, are no sign of life, impossible ones are refused |
 
 CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
 UBSan and ThreadSanitizer, drives the running service with the Python client,
@@ -330,6 +346,7 @@ services as processes, and builds the container images.
    - 3a. Controller: PI loops on oven and belt temperatures. **Done.**
    - 3b. Scenarios for plant and controller. **Done.**
    - 3c. Go gateway: telemetry, REST and WebSocket, fault injection. **Done.**
-   - 3d. Setpoints chosen for a cure target instead of a fixed recipe.
+   - 3d. Setpoints that can be changed while the controller runs. **Done.**
+   - 3e. Setpoints chosen for a cure target instead of by hand.
 4. Qt/QML dashboard.
 5. ESP32 controller over RS485, hardware in the loop.

@@ -10,6 +10,7 @@ namespace reg = panel::reg;
 using control::Commands;
 using control::InputImage;
 using control::Measurements;
+using control::Setpoints;
 
 TEST(Codec, DecodesTheMeasurementsTheControllerUses) {
   InputImage raw{};
@@ -53,6 +54,32 @@ TEST(Codec, EncodesCommandsInRegisterOrder) {
   EXPECT_EQ(raw[reg::holding::kPressHeater], 0);
   EXPECT_EQ(raw[reg::holding::kPressHeater + 1], 2500);
   EXPECT_EQ(raw[reg::holding::kPressHeater + 2], 10000);
+}
+
+TEST(Codec, SetpointsGoToRegistersAndBack) {
+  const Setpoints sp{.line_speed = 0.15, .oven = 338.15, .belt = {333.15, 338.15, 343.15}};
+  const control::SetpointImage raw = control::encode(sp);
+  EXPECT_EQ(raw, (control::SetpointImage{150, 33815, 33315, 33815, 34315}));
+  const auto back = control::decode(raw);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(*back, sp);
+}
+
+// A plant that was just started holds zeros: nobody has set anything.
+TEST(Codec, SetpointRegistersThatAreAllZeroMeanNotSet) {
+  EXPECT_FALSE(control::decode(control::SetpointImage{}).has_value());
+  EXPECT_FALSE(control::decode(control::SetpointImage{100, 0, 0, 0, 0}).has_value());
+  // A stopped line with temperatures set is a real recipe.
+  EXPECT_TRUE(control::decode(control::SetpointImage{0, 33315, 32815, 33315, 33315}).has_value());
+}
+
+TEST(Codec, SetpointsHaveARangeThatMakesSense) {
+  EXPECT_TRUE(Setpoints{}.valid());
+  EXPECT_TRUE((Setpoints{.line_speed = 0.0, .oven = 273.15, .belt = {473.15, 300.0, 300.0}}).valid());
+  EXPECT_FALSE((Setpoints{.oven = 1.0}).valid());
+  EXPECT_FALSE((Setpoints{.oven = 600.0}).valid());
+  EXPECT_FALSE((Setpoints{.belt = {333.15, 333.15, 0.0}}).valid());
+  EXPECT_FALSE((Setpoints{.line_speed = -0.1}).valid());
 }
 
 // The plant refuses a heater command above 10000 and would then ignore the

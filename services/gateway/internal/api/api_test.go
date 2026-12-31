@@ -203,6 +203,87 @@ func TestFaultIsSetAndReadBack(t *testing.T) {
 	}
 }
 
+// ---- setpoints ------------------------------------------------------------------------
+
+func serveWithSetter(t *testing.T, setter func(plant.Setpoints) error) (*httptest.Server, *telemetry.Store) {
+	t.Helper()
+	store := telemetry.NewStore(100)
+	server := httptest.NewServer((&Server{Store: store, SetSetpoints: setter}).Handler())
+	t.Cleanup(server.Close)
+	return server, store
+}
+
+func TestSetpointsAreReadFromTheLatestSample(t *testing.T) {
+	server, store := serve(t, nil)
+	if code := get(t, server.URL+"/api/setpoints", nil); code != 404 {
+		t.Fatalf("before any sample: status %d", code)
+	}
+	store.Add(plant.Sample{SimTime: 1})
+	if code := get(t, server.URL+"/api/setpoints", nil); code != 404 {
+		t.Fatalf("before any were set: status %d", code)
+	}
+	store.Add(plant.Sample{SimTime: 2, Setpoints: &plant.Setpoints{LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, 60, 60}}})
+	var got plant.Setpoints
+	if code := get(t, server.URL+"/api/setpoints", &got); code != 200 || got.Oven != 60 || got.Belt[0] != 55 {
+		t.Fatalf("status %d, %+v", code, got)
+	}
+}
+
+func TestSetpointsAreWrittenAsAWhole(t *testing.T) {
+	var written []plant.Setpoints
+	server, _ := serveWithSetter(t, func(s plant.Setpoints) error {
+		written = append(written, s)
+		return nil
+	})
+	var answer plant.Setpoints
+	code := put(t, server.URL+"/api/setpoints", `{"line_speed_m_s":0.15,"oven_c":65,"belt_c":[60,65,65.004]}`, &answer)
+	want := plant.Setpoints{LineSpeed: 0.15, Oven: 65, Belt: [3]float64{60, 65, 65.004}}
+	if code != 200 || len(written) != 1 || written[0] != want {
+		t.Fatalf("status %d, written %+v", code, written)
+	}
+	// The answer is what the registers hold: 0.01 K.
+	if answer.Belt[2] != 65 || answer.LineSpeed != 0.15 {
+		t.Fatalf("answer %+v", answer)
+	}
+}
+
+func TestSetpointsThatCannotBeMeantAreRefusedBeforeThePlant(t *testing.T) {
+	calls := 0
+	server, _ := serveWithSetter(t, func(plant.Setpoints) error { calls++; return nil })
+	for _, body := range []string{
+		`{"line_speed_m_s":0.1,"oven_c":60}`,                        // belts missing
+		`{"oven_c":60,"belt_c":[55,60,60]}`,                         // speed missing
+		`{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60]}`,       // two zones
+		`{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60,60]}`, // four zones
+		`{"line_speed_m_s":0.1,"oven_c":600,"belt_c":[55,60,60]}`,   // too hot
+		`{"line_speed_m_s":-1,"oven_c":60,"belt_c":[55,60,60]}`,     // backwards
+		`{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60],"oven_heater":1}`,
+		`{"line_speed_m_s":"fast","oven_c":60,"belt_c":[55,60,60]}`,
+		`not json`,
+		``,
+	} {
+		if code := put(t, server.URL+"/api/setpoints", body, nil); code != 400 {
+			t.Errorf("%q: status %d", body, code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d refused requests reached the plant", calls)
+	}
+}
+
+func TestSetpointsReportAPlantThatDoesNotTakeThem(t *testing.T) {
+	server, _ := serveWithSetter(t, func(plant.Setpoints) error { return io.ErrUnexpectedEOF })
+	body := `{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60]}`
+	if code := put(t, server.URL+"/api/setpoints", body, nil); code != http.StatusBadGateway {
+		t.Fatalf("status %d", code)
+	}
+	// And a gateway that was not given the means says so.
+	readOnly, _ := serve(t, nil)
+	if code := put(t, readOnly.URL+"/api/setpoints", body, nil); code != 404 {
+		t.Fatalf("read-only gateway: status %d", code)
+	}
+}
+
 // ---- WebSocket ----------------------------------------------------------------------
 
 // A WebSocket client written for this test from RFC 6455.
