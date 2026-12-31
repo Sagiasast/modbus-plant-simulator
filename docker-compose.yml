@@ -1,0 +1,8 @@
+# One container per service. Only the plant exists so far, the others join in
+# the order of the roadmap in README.md:
+#   controller (C++), gateway (Go), sil-tests (Python)
+services:
+  plant:
+    build: ./services/plant
+    ports:
+      - "1502:1502"  # Modbus TCP, see docs/register-map.md
