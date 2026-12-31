@@ -39,7 +39,7 @@ struct Options {
 void usage() {
   std::cout << "plant_server [--port N] [--step S] [--recipe pur|pir|none]\n"
                "             [--lockstep] [--time-scale FACTOR]\n"
-               "plant_server --print-register-map\n";
+               "plant_server --print-register-map | --print-register-map-go\n";
 }
 
 Options parse(int argc, char** argv) {
@@ -52,6 +52,10 @@ Options parse(int argc, char** argv) {
     }
     if (key == "--print-register-map") {
       panel::reg::print_markdown(std::cout);
+      std::exit(EXIT_SUCCESS);
+    }
+    if (key == "--print-register-map-go") {
+      panel::reg::print_go(std::cout);
       std::exit(EXIT_SUCCESS);
     }
     if (key == "--lockstep") {

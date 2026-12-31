@@ -151,17 +151,25 @@ int serve(const Options& o) {
 
   bool finished = false;
   bool complained = false;
+  bool announce = false;  // say "connected" once the plant has really answered
   double next_log = 0.0;
   while (!g_stop.load() && !finished) {
     try {
       if (!link) {
         link.emplace(o.host, o.port);
         session.restart();
+        announce = true;
+      }
+      const Session::Poll result = session.poll();
+      if (announce) {
+        // Only now: a proxy in between accepts a connection even when the
+        // plant behind it cannot be reached.
         std::printf("controller: connected\n");
         std::fflush(stdout);
+        announce = false;
         complained = false;
       }
-      switch (session.poll()) {
+      switch (result) {
         case Session::Poll::Finished:
           finished = true;
           break;

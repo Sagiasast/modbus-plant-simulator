@@ -21,9 +21,10 @@ add_executable(plant_tests
   runner_test.cpp
   server_test.cpp)
 target_link_libraries(plant_tests PRIVATE plant_service plant_options GTest::gtest_main)
-# The generated register map document is checked against the code.
+# The generated register map files are checked against the code.
 target_compile_definitions(plant_tests PRIVATE
-  PANEL_REGISTER_MAP_DOC="${PROJECT_SOURCE_DIR}/../../docs/register-map.md")
+  PANEL_REGISTER_MAP_DOC="${PROJECT_SOURCE_DIR}/../../docs/register-map.md"
+  PANEL_REGISTER_MAP_GO="${PROJECT_SOURCE_DIR}/../gateway/internal/registers/registers_gen.go")
 gtest_discover_tests(plant_tests)
 
 # The allocation test replaces global operator new, so it lives in its own

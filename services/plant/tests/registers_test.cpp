@@ -80,4 +80,18 @@ TEST(Registers, MarkdownDocumentIsUpToDate) {
 }
 #endif
 
+#ifdef PANEL_REGISTER_MAP_GO
+// The Go gateway is built from a generated copy of the map. It must not drift.
+TEST(Registers, GoSourceIsUpToDate) {
+  std::ifstream file{PANEL_REGISTER_MAP_GO};
+  if (!file) GTEST_SKIP() << "the gateway is not part of this build context";
+  std::ostringstream on_disk, generated;
+  on_disk << file.rdbuf();
+  reg::print_go(generated);
+  EXPECT_EQ(on_disk.str(), generated.str())
+      << "regenerate it with: plant_server --print-register-map-go > "
+         "services/gateway/internal/registers/registers_gen.go";
+}
+#endif
+
 }  // namespace

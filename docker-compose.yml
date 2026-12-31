@@ -1,15 +1,29 @@
-# One container per service. The gateway (Go) joins next, see the roadmap in
-# README.md.
+# One container per service.
+#
+#   controller ──Modbus──> gateway (proxy) ──Modbus──> plant
+#                          gateway ──────────Modbus──> plant   (read only)
+#   you ──HTTP, WebSocket──> gateway
+#
+# The controller reaches the plant through the gateway's proxy, so the gateway
+# can break that link on request: see "The gateway" in README.md.
 services:
   plant:
     build: ./services/plant
     ports:
       - "1502:1502"  # Modbus TCP, see docs/register-map.md
 
+  gateway:
+    build: ./services/gateway
+    command: ["-plant", "plant:1502"]
+    ports:
+      - "8080:8080"  # REST and WebSocket
+    depends_on:
+      - plant
+
   controller:
     build:
       context: ./services  # needs the plant's register map header
       dockerfile: controller/Dockerfile
-    command: ["--host", "plant"]
+    command: ["--host", "gateway", "--port", "1503"]
     depends_on:
-      - plant
+      - gateway

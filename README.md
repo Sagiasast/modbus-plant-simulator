@@ -8,10 +8,10 @@ It is built as a set of small services: a C++20 plant model, a controller that
 only sees the plant over the network, a Go gateway, Python test scenarios and
 a Qt dashboard.
 
-Status: **step 3 of 5, in progress**. The plant model with its foam chemistry
-runs as a service on Modbus TCP, and the controller holds the oven and belt
-temperatures over that link. Scenarios run the two together. The gateway is
-next.
+Status: **step 3 of 5**. The plant model with its foam chemistry runs as a
+service on Modbus TCP, the controller holds the oven and belt temperatures
+over that link, and the gateway serves what happens on the line as REST and
+WebSocket. Scenarios run the three together.
 
 ![Side view of the line: coils, preheating oven, foam lay-down, double-belt press, saw](docs/line.svg)
 
@@ -24,8 +24,8 @@ typical values, not those of a particular manufacturer or foam system.
 |---|---|---|---|
 | `services/plant` | C++20 | Line model, fixed-rate loop, Modbus TCP server | done |
 | `services/controller` | C++20 | Temperature loops for oven and belts, line speed, Modbus TCP client | done |
-| `services/gateway` | Go | Records telemetry, serves REST and WebSocket to the dashboard and the tests, injects faults | step 3 |
-| `tests/sil` | Python | Software-in-the-loop: scenarios against the plant and the controller as running processes | done for plant and controller |
+| `services/gateway` | Go | Records telemetry, serves REST and WebSocket to the dashboard and the tests, injects faults | done |
+| `tests/sil` | Python | Software-in-the-loop: scenarios against the three services as running processes | done |
 | `services/dashboard` | Qt/QML | Line view with oven, belt and product temperatures, runs natively | step 4 |
 | `firmware/esp32` | C++ | The controller on hardware, Modbus RTU over RS485 | step 5 |
 
@@ -194,6 +194,52 @@ python3 tools/modbus_probe.py status
 Setpoints are a fixed recipe on the command line, in the units of
 `plant_headless`: `--speed 0.1 --oven 333.15 --belts 328.15,333.15,333.15`.
 
+## The gateway
+
+`gateway` is how everything that is not the controller reaches the line. It
+reads the plant over Modbus TCP five times a second, keeps the recent history
+in memory, and serves it over HTTP on port 8080.
+
+| Request | Answer |
+|---|---|
+| `GET /api/state` | The newest sample and whether the plant can be reached |
+| `GET /api/history?since=S&limit=N` | The newest N samples after simulated time S, oldest first |
+| `GET /api/ws` | WebSocket: the newest sample at once, then every new one |
+| `GET /api/fault` | The fault on the controller's link |
+| `PUT /api/fault` | Set it: `{"mode":"none"}`, `{"mode":"cut"}` or `{"mode":"delay","delay_ms":500}` |
+| `GET /healthz` | The gateway is up |
+
+A sample is every measurement and command in engineering units: degrees
+Celsius, kW, heater commands and cure as fractions.
+
+- **It never writes to the plant.** Its Modbus client has no write functions.
+  A write would look like a live controller to the plant's timeout, and a step
+  grant would break a lockstep run.
+- **Faults happen on the real path.** The controller connects to the plant
+  through a proxy in the gateway, on port 1503. Cutting or delaying that link
+  makes the real failure happen: the plant's timeout and the controller's
+  reconnect are tested as they work, not simulated.
+- **A stuck client is dropped, not waited for.** Each WebSocket client has a
+  small buffer. One that stops reading loses its connection, and neither the
+  recording nor the other clients are held up.
+- **No dependencies.** Modbus and the server side of WebSocket are written by
+  hand on the standard library, and the image is one static binary of 9 MB.
+- **The register map is generated.** `registers_gen.go` is written by
+  `plant_server --print-register-map-go`, and a test of the plant fails if it
+  differs from the C++ header.
+
+`-csv FILE` records every sample to a file. A plant that stands still in
+lockstep gives no new samples.
+
+```sh
+./build/plant_server &
+./build-gateway/gateway &
+./build-controller/controller --port 1503 &      # through the gateway's proxy
+curl localhost:8080/api/state
+curl -X PUT -d '{"mode":"cut"}' localhost:8080/api/fault     # heaters drop after 5 s
+curl -X PUT -d '{"mode":"none"}' localhost:8080/api/fault    # the controller comes back
+```
+
 ## Build, test, run
 
 ```sh
@@ -205,22 +251,21 @@ cmake -S services/controller -B build-controller -G Ninja
 cmake --build build-controller
 ctest --test-dir build-controller --output-on-failure
 
-python3 -m unittest discover -s tests/sil -v   # plant and controller together
+go test -C services/gateway -race ./...
+go build -C services/gateway -o ../../build-gateway/gateway ./cmd/gateway
+
+python3 -m unittest discover -s tests/sil -v   # the three services together
 
 ./build/plant_headless --out out        # batch run with built-in thermostats
 python3 tools/plot_run.py out
-
-./build/plant_server &                  # the two services, against the clock
-./build-controller/controller
-python3 tools/modbus_probe.py status
 ```
 
 Or in containers:
 
 ```sh
 docker compose build     # compiles and runs the unit tests inside the images
-docker compose up        # plant on localhost:1502, controller attached to it
-python3 tools/modbus_probe.py status
+docker compose up        # plant on localhost:1502, gateway on localhost:8080
+curl localhost:8080/api/state
 ```
 
 ## What the tests check
@@ -256,11 +301,19 @@ python3 tools/modbus_probe.py status
 | Scenario, controller loss | plant drops its heaters after the timeout, a new controller takes over |
 | Scenario, recipe change | hotter belts cure further, a faster line cures less |
 | Scenario, free running | controller follows the plant against the clock and stops with heaters off |
+| Gateway, Modbus | byte-exact requests, refused and missing responses, timeouts; never a write |
+| Gateway, samples | every register decoded; another map version or a short image is refused |
+| Gateway, store | ring order, history by time and limit, a stuck subscriber is dropped without waiting |
+| Gateway, poller | one sample per change, a lost plant is reported and found again |
+| Gateway, proxy | passes through unchanged, cut drops and refuses, delay holds requests back |
+| Gateway, API | field names, history queries, fault requests; WebSocket handshake, stream, ping, close |
+| Scenario, watching | the gateway serves what the plant measures and does not change a lockstep run |
+| Scenario, link cut | the gateway cuts the link, the plant drops its heaters, the controller reconnects |
 
 CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
 UBSan and ThreadSanitizer, drives the running service with the Python client,
-runs the scenarios with plant and controller as processes, and builds the
-container images.
+tests the gateway with the Go race detector, runs the scenarios with the three
+services as processes, and builds the container images.
 
 ## Roadmap
 
@@ -276,7 +329,7 @@ container images.
 3. Controller, Go gateway, Python SIL scenarios in CI.
    - 3a. Controller: PI loops on oven and belt temperatures. **Done.**
    - 3b. Scenarios for plant and controller. **Done.**
-   - 3c. Go gateway: telemetry, REST and WebSocket, fault injection.
+   - 3c. Go gateway: telemetry, REST and WebSocket, fault injection. **Done.**
    - 3d. Setpoints chosen for a cure target instead of a fixed recipe.
 4. Qt/QML dashboard.
 5. ESP32 controller over RS485, hardware in the loop.

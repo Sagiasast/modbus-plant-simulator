@@ -122,4 +122,9 @@ struct RegisterInfo {
 /// The map as the Markdown document kept in docs/register-map.md.
 void print_markdown(std::ostream& out);
 
+/// The map as Go source, kept in
+/// services/gateway/internal/registers/registers_gen.go. The gateway is built
+/// from that file, so the Go service cannot drift from this header.
+void print_go(std::ostream& out);
+
 }  // namespace panel::reg

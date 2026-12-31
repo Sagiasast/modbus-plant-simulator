@@ -64,6 +64,25 @@ jobs:
       - name: Test
         run: ctest --test-dir build-controller --output-on-failure
 
+  gateway:
+    name: gateway
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/gateway/go.mod
+          cache: false  # no dependencies to cache
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test, with the race detector
+        run: go test -race ./...
+
   sil:
     name: software in the loop
     runs-on: ubuntu-24.04
@@ -75,7 +94,13 @@ jobs:
         run: cmake -S services/plant -B build -G Ninja -DBUILD_TESTING=OFF && cmake --build build
       - name: Build the controller
         run: cmake -S services/controller -B build-controller -G Ninja -DBUILD_TESTING=OFF && cmake --build build-controller
-      - name: Scenarios, plant and controller as processes
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/gateway/go.mod
+          cache: false
+      - name: Build the gateway
+        run: go build -C services/gateway -o ../../build-gateway/gateway ./cmd/gateway
+      - name: Scenarios, the three services as processes
         run: python3 -m unittest discover -s tests/sil -v
 
   images:

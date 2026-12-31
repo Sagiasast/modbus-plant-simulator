@@ -1,17 +1,21 @@
-"""Start the plant and the controller as processes and look at the registers.
+"""Start the services as processes and look at what they do.
 
-Software in the loop: the real `plant_server` and the real `controller`,
-talking Modbus TCP over the loopback interface. Standard library only.
+Software in the loop: the real `plant_server`, `controller` and `gateway`,
+talking Modbus TCP and HTTP over the loopback interface. Standard library
+only.
 
 The binaries are taken from the default build directories, or from the
-environment variables PLANT_SERVER and CONTROLLER.
+environment variables PLANT_SERVER, CONTROLLER and GATEWAY.
 """
+import json
 import os
 import re
 import signal
 import subprocess
 import sys
 import threading
+import time
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -21,6 +25,7 @@ import modbus_probe  # noqa: E402  (the Modbus client the tools already have)
 
 PLANT_SERVER = Path(os.environ.get("PLANT_SERVER", REPO / "build" / "plant_server"))
 CONTROLLER = Path(os.environ.get("CONTROLLER", REPO / "build-controller" / "controller"))
+GATEWAY = Path(os.environ.get("GATEWAY", REPO / "build-gateway" / "gateway"))
 
 INPUT_COUNT = modbus_probe.INPUT_COUNT
 HOLDING = modbus_probe.HOLDING
@@ -87,12 +92,89 @@ class Plant:
         return modbus_probe.run_lockstep(self.client, steps, poll=0.0005)
 
 
-class Controller:
-    """A `controller` process against a plant."""
+class Gateway:
+    """A `gateway` process watching a plant, with its proxy for the controller."""
 
     def __init__(self, plant: Plant, *args: str) -> None:
         self._process = subprocess.Popen(
-            [_binary(CONTROLLER), "--port", str(plant.port), "--log-every", "0", *args],
+            [
+                _binary(GATEWAY),
+                "-plant", f"127.0.0.1:{plant.port}",
+                "-listen", "127.0.0.1:0",
+                "-proxy", "127.0.0.1:0",
+                "-poll", "5ms",
+                *args,
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        # Port 0 lets the system pick. The first lines of output name them.
+        ports = {}
+        while len(ports) < 2:
+            line = self._process.stdout.readline()
+            if not line:
+                self._process.kill()
+                raise RuntimeError("gateway did not start")
+            match = re.match(r"gateway: (proxy|http) on \S*:(\d+)", line)
+            if match:
+                ports[match.group(1)] = int(match.group(2))
+        self.proxy_port = ports["proxy"]
+        self.url = f"http://127.0.0.1:{ports['http']}"
+        self._drain = threading.Thread(target=self._process.stdout.read, daemon=True)
+        self._drain.start()
+
+    def __enter__(self) -> "Gateway":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()
+
+    def stop(self) -> None:
+        if self._process.poll() is None:
+            self._process.send_signal(signal.SIGTERM)
+            self._process.wait(timeout=10)
+        self._process.stdout.close()
+
+    def get(self, path: str):
+        with urllib.request.urlopen(self.url + path, timeout=5) as response:
+            return json.load(response)
+
+    def sample(self) -> dict:
+        """The newest sample, or an empty dict before the first one."""
+        return self.get("/api/state")["sample"] or {}
+
+    def history(self, **query: object) -> list[dict]:
+        text = "&".join(f"{key}={value}" for key, value in query.items())
+        return self.get("/api/history" + ("?" + text if text else ""))
+
+    def fault(self, mode: str, delay_ms: int = 0) -> dict:
+        """Put a fault on the controller's link: "none", "cut" or "delay"."""
+        body = json.dumps({"mode": mode, "delay_ms": delay_ms}).encode()
+        request = urllib.request.Request(self.url + "/api/fault", data=body, method="PUT")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+
+def eventually(condition, what: str, timeout: float = 30.0):
+    """Wait for something another process brings about. Returns its value."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = condition()
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"timed out waiting for {what}")
+        time.sleep(0.01)
+
+
+class Controller:
+    """A `controller` process against a plant, directly or through the
+    gateway's proxy (`via`)."""
+
+    def __init__(self, plant: Plant, *args: str, via: "Gateway | None" = None) -> None:
+        port = via.proxy_port if via else plant.port
+        self._process = subprocess.Popen(
+            [_binary(CONTROLLER), "--port", str(port), "--log-every", "0", *args],
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -108,11 +190,11 @@ class Controller:
         return self.wait(timeout=10)
 
 
-def run_controller(plant: Plant, until: float, *args: str) -> str:
+def run_controller(plant: Plant, until: float, *args: str, via: "Gateway | None" = None) -> str:
     """Run the controller until the plant reaches `until` seconds of simulated
     time. In lockstep the controller grants the steps, so afterwards the plant
     stands at exactly that time. Returns the controller's output."""
-    controller = Controller(plant, "--until", str(until), *args)
+    controller = Controller(plant, "--until", str(until), *args, via=via)
     code = controller.wait()
     if code != 0:
         raise RuntimeError(f"controller failed with {code}:\n{controller.output}")

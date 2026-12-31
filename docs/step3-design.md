@@ -1,7 +1,8 @@
-# Step 3 design: the controller
+# Step 3 design: controller, scenarios and gateway
 
-What was decided for the controller and the scenarios, and why. Read this
-before changing `services/controller` or `tests/sil`, or starting the gateway.
+What was decided for the controller, the scenarios and the gateway, and why.
+Read this before changing `services/controller`, `services/gateway` or
+`tests/sil`, or starting the dashboard.
 
 ## Shape
 
@@ -96,9 +97,70 @@ the two binaries as processes on a free port.
 - The stand-in thermal masses in `line_controller_test.cpp` are not the plant
   model. The scenarios are the test against the real one.
 
-## What the gateway can rely on
+## The gateway
 
-- Reads are free: they do not feed the plant's timeout and do not disturb a
-  lockstep run.
-- The gateway must not write commands or grant steps while a controller runs.
-- `tests/sil/harness.py` starts a plant and a controller in a few lines.
+```
+  dashboard, scenarios ──HTTP, WebSocket──> api ── store <── poller ──Modbus──> plant
+  controller ──Modbus──> proxy ─────────────────────────────────────Modbus──> plant
+```
+
+- `poller` owns the gateway's connection to the plant and feeds the `store`.
+- `store` is a ring of samples behind one mutex, with subscriptions for
+  whoever wants every new sample.
+- `api` serves the store, and the fault of the `proxy`.
+- `proxy` forwards the controller's connection to the plant.
+
+**The gateway cannot write to the plant.** Its Modbus client only has the two
+read functions. This is by construction, not by discipline: a command write
+would feed the plant's communication timeout and hide a dead controller, and a
+step grant would break a lockstep run. A scenario checks that a run with the
+gateway attached gives the same registers as one without it.
+
+**Faults are injected on the controller's own connection.** The controller is
+pointed at the proxy instead of the plant. "cut" closes the forwarded
+connections and answers no new one; "delay" holds every request back. The
+plant's timeout and the controller's reconnect then do their real work. In
+docker compose the controller always goes through the proxy, so the gateway is
+on the control path there: if it dies, the plant's timeout takes the heaters.
+
+**In lockstep, a cut link stops time.** The controller grants the steps, so
+with its link cut the plant stands still and the timeout, which counts
+simulated time, never trips. A scenario that cuts the link grants steps itself
+while the link is down, and stops when it heals the link.
+
+**Samples follow the wall clock.** The poller reads every 200 ms and records
+a sample when any register has changed. Against the clock that is five
+samples a second. In a lockstep run at full speed it is a sample every few
+minutes of line time, and none while the plant stands still. The history is
+kept by simulated time.
+
+**A slow client is dropped.** Adding a sample never waits. A subscriber whose
+buffer of 64 samples is full is removed and its WebSocket closed.
+
+**No dependencies.** The server side of WebSocket is written by hand from RFC
+6455: handshake, unfragmented frames, ping and close. Its test has its own
+client, also from the RFC, so the two are not checked against shared code.
+
+**One register map, three languages.** `plant_server --print-register-map-go`
+writes `services/gateway/internal/registers/registers_gen.go` from the C++
+header, and a test of the plant fails when the file is out of date. The Python
+tools still carry their own copy of the addresses.
+
+### Known limits of the gateway
+
+- No authentication. Anyone who reaches port 8080 can cut the controller's
+  link. Fine for a simulator on a developer machine, not beyond it.
+- The history is lost when the gateway restarts, unless `-csv` was given.
+- The gateway cannot change setpoints: the controller has no interface for
+  them yet.
+- WebSocket messages are not fragmented and not compressed, and there is no
+  origin check.
+
+## What the dashboard can rely on
+
+- `GET /api/state` for the first paint, `GET /api/ws` for live values, and
+  `GET /api/history` to fill the charts after a reconnect.
+- The field names of a sample are tested and are the interface.
+- `sample` is `null` and `plant.connected` is false until the plant was read.
+- `tests/sil/harness.py` starts a plant, a gateway and a controller in a few
+  lines.

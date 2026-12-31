@@ -1,0 +1,118 @@
+// The gateway: everything that is not the controller reaches the line
+// through it.
+//
+// It reads the plant over Modbus TCP, keeps the recent history, and serves it
+// as REST and WebSocket to the dashboard and the test scenarios. It never
+// writes to the plant. To inject a fault it runs a proxy that the controller
+// connects through, and breaks that link on request.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"panel-line-sim/gateway/internal/api"
+	"panel-line-sim/gateway/internal/poller"
+	"panel-line-sim/gateway/internal/proxy"
+	"panel-line-sim/gateway/internal/telemetry"
+)
+
+func main() {
+	plantAddr := flag.String("plant", "127.0.0.1:1502", "host:port of the plant's Modbus TCP server")
+	listen := flag.String("listen", ":8080", "address for REST and WebSocket")
+	proxyAddr := flag.String("proxy", ":1503", "address the controller connects through, empty for no proxy")
+	interval := flag.Duration("poll", 200*time.Millisecond, "time between two reads of the plant")
+	history := flag.Int("history", 36000, "samples kept in memory")
+	csvPath := flag.String("csv", "", "file to record every sample to, empty for none")
+	flag.Parse()
+
+	logger := log.New(os.Stdout, "gateway: ", 0)
+	if err := run(logger, *plantAddr, *listen, *proxyAddr, *csvPath, *interval, *history); err != nil {
+		logger.Printf("%v", err)
+		os.Exit(1)
+	}
+}
+
+func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath string, interval time.Duration, history int) error {
+	if interval <= 0 || history < 1 {
+		return errors.New("-poll and -history must be positive")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store := telemetry.NewStore(history)
+	server := &api.Server{Store: store}
+
+	var recorder *telemetry.Recorder
+	if csvPath != "" {
+		file, err := os.Create(csvPath)
+		if err != nil {
+			return fmt.Errorf("cannot record: %w", err)
+		}
+		defer file.Close()
+		recorder = telemetry.NewRecorder(file)
+		logger.Printf("recording to %s", csvPath)
+	}
+
+	if proxyAddr != "" {
+		p, err := proxy.Listen(proxyAddr, plantAddr, 2*time.Second)
+		if err != nil {
+			return fmt.Errorf("proxy: %w", err)
+		}
+		defer p.Close()
+		server.Proxy = p
+		logger.Printf("proxy on %s, forwarding to the plant at %s", p.Addr(), plantAddr)
+	}
+
+	listener, err := net.Listen("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("http: %w", err)
+	}
+	httpServer := &http.Server{Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	logger.Printf("http on %s", listener.Addr())
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		(&poller.Poller{
+			Addr:     plantAddr,
+			Interval: interval,
+			Timeout:  2 * time.Second,
+			Store:    store,
+			Recorder: recorder,
+			Logf:     logger.Printf,
+		}).Run(ctx)
+	}()
+
+	failed := make(chan error, 1)
+	go func() { failed <- httpServer.Serve(listener) }()
+
+	select {
+	case err := <-failed:
+		stop()
+		wg.Wait()
+		return fmt.Errorf("http: %w", err)
+	case <-ctx.Done():
+	}
+	// Give requests in flight a moment to finish. WebSocket streams are not
+	// waited for: they end with the process.
+	shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdown); err != nil {
+		httpServer.Close()
+	}
+	wg.Wait()
+	logger.Printf("stopped")
+	return nil
+}
