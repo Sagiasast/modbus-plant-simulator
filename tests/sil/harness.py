@@ -5,7 +5,8 @@ talking Modbus TCP and HTTP over the loopback interface. Standard library
 only.
 
 The binaries are taken from the default build directories, or from the
-environment variables PLANT_SERVER, CONTROLLER and GATEWAY.
+environment variables PLANT_SERVER, CONTROLLER and GATEWAY. The built page of
+the dashboard is taken from services/dashboard/dist, or from DASHBOARD.
 """
 import json
 import os
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -26,6 +28,7 @@ import modbus_probe  # noqa: E402  (the Modbus client the tools already have)
 PLANT_SERVER = Path(os.environ.get("PLANT_SERVER", REPO / "build" / "plant_server"))
 CONTROLLER = Path(os.environ.get("CONTROLLER", REPO / "build-controller" / "controller"))
 GATEWAY = Path(os.environ.get("GATEWAY", REPO / "build-gateway" / "gateway"))
+DASHBOARD = Path(os.environ.get("DASHBOARD", REPO / "services" / "dashboard" / "dist"))
 
 INPUT_COUNT = modbus_probe.INPUT_COUNT
 HOLDING = modbus_probe.HOLDING
@@ -138,6 +141,14 @@ class Gateway:
     def get(self, path: str):
         with urllib.request.urlopen(self.url + path, timeout=5) as response:
             return json.load(response)
+
+    def fetch(self, path: str) -> tuple[int, str, str]:
+        """Status, content type and text of any path, also of one that fails."""
+        try:
+            with urllib.request.urlopen(self.url + path, timeout=5) as response:
+                return response.status, response.headers.get("Content-Type", ""), response.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get("Content-Type", ""), error.read().decode()
 
     def sample(self) -> dict:
         """The newest sample, or an empty dict before the first one."""

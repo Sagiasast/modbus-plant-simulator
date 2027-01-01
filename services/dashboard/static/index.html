@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Panel line</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Panel line</h1>
+    <ul class="chips" aria-label="State of the system">
+      <li class="chip" id="chip-stream"><span class="icon" aria-hidden="true"></span><span class="label">Gateway</span></li>
+      <li class="chip" id="chip-plant"><span class="icon" aria-hidden="true"></span><span class="label">Plant</span></li>
+      <li class="chip" id="chip-link"><span class="icon" aria-hidden="true"></span><span class="label">Controller link</span></li>
+      <li class="chip" id="chip-heaters"><span class="icon" aria-hidden="true"></span><span class="label">Heaters</span></li>
+    </ul>
+    <p class="clock">Line time <strong id="line-time">–</strong> <span id="pace"></span></p>
+  </header>
+
+  <p class="alarm" id="alarm" role="alert" hidden></p>
+
+  <main>
+    <section class="tiles" aria-label="Production">
+      <div class="card tile">
+        <h2>Line speed</h2>
+        <p class="figure"><strong id="speed">–</strong> m/min</p>
+        <p class="sub" id="speed-sub">&nbsp;</p>
+      </div>
+      <div class="card tile">
+        <h2>Cure at the press exit</h2>
+        <p class="figure"><strong id="cure">–</strong> %</p>
+        <p class="sub" id="cure-sub">&nbsp;</p>
+      </div>
+      <div class="card tile">
+        <h2>Heating power</h2>
+        <p class="figure"><strong id="power">–</strong> kW</p>
+        <p class="sub" id="power-sub">&nbsp;</p>
+      </div>
+      <div class="card tile">
+        <h2>Produced</h2>
+        <p class="figure"><strong id="produced">–</strong> m</p>
+        <p class="sub" id="produced-sub">&nbsp;</p>
+      </div>
+    </section>
+
+    <section class="card line" aria-label="The line from the side, in the direction of travel">
+      <div id="line-view"></div>
+    </section>
+
+    <div class="filters">
+      <span id="window-label">Charts show the last</span>
+      <div class="segments" id="window" role="group" aria-labelledby="window-label"></div>
+      <span>of line time</span>
+    </div>
+
+    <div class="columns">
+      <div class="charts" id="charts"></div>
+
+      <aside class="side">
+        <form class="card panel" id="recipe" novalidate>
+          <h2>Setpoints</h2>
+          <p class="hint">The controller follows a new recipe within a second, without a restart.</p>
+          <label>Line speed <span class="unit">m/min</span>
+            <input id="sp-speed" type="number" inputmode="decimal" min="0" max="60" step="0.06" required>
+          </label>
+          <label>Oven <span class="unit">°C</span>
+            <input id="sp-oven" type="number" inputmode="decimal" min="0" max="200" step="0.5" required>
+          </label>
+          <label>Press zone 1 <span class="unit">°C</span>
+            <input id="sp-belt-0" type="number" inputmode="decimal" min="0" max="200" step="0.5" required>
+          </label>
+          <label>Press zone 2 <span class="unit">°C</span>
+            <input id="sp-belt-1" type="number" inputmode="decimal" min="0" max="200" step="0.5" required>
+          </label>
+          <label>Press zone 3 <span class="unit">°C</span>
+            <input id="sp-belt-2" type="number" inputmode="decimal" min="0" max="200" step="0.5" required>
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary" id="recipe-apply">Apply</button>
+            <button type="button" id="recipe-reset">Reset</button>
+          </div>
+          <p class="message" id="recipe-message" role="status"></p>
+        </form>
+
+        <form class="card panel" id="fault" novalidate>
+          <h2>Fault on the controller's link</h2>
+          <p class="hint">Cut or delay the connection between controller and plant, to see how both react.</p>
+          <div class="segments" id="fault-mode" role="group" aria-label="Fault">
+            <button type="button" data-mode="none">None</button>
+            <button type="button" data-mode="cut">Cut</button>
+            <button type="button" data-mode="delay">Delay</button>
+          </div>
+          <label>Delay <span class="unit">ms</span>
+            <input id="fault-delay" type="number" inputmode="numeric" min="1" max="60000" step="50" value="500">
+          </label>
+          <p class="message" id="fault-message" role="status"></p>
+        </form>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

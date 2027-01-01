@@ -9,6 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,4 +439,117 @@ func TestStreamRefusesAClientThatDoesNotMask(t *testing.T) {
 	eventually(t, "the subscription", func() bool { return store.Subscribers() == 1 })
 	c.conn.Write([]byte{0x80 | opPing, 0x00}) // no mask bit
 	eventually(t, "the connection to be dropped", func() bool { return store.Subscribers() == 0 })
+}
+
+func TestHistoryThinnedKeepsTheNewest(t *testing.T) {
+	server, store := serve(t, nil)
+	for i := 1; i <= 10; i++ {
+		store.Add(plant.Sample{SimTime: float64(i)})
+	}
+	times := func(query string) []float64 {
+		var samples []plant.Sample
+		if code := get(t, server.URL+"/api/history?"+query, &samples); code != 200 {
+			t.Fatalf("%s: status %d", query, code)
+		}
+		out := []float64{}
+		for _, sample := range samples {
+			out = append(out, sample.SimTime)
+		}
+		return out
+	}
+	for query, want := range map[string][]float64{
+		"every=3":               {1, 4, 7, 10},
+		"every=4":               {2, 6, 10},
+		"every=3&limit=2":       {7, 10},
+		"every=3&since=4":       {7, 10},
+		"every=100":             {10},
+		"every=1&limit=2":       {9, 10},
+		"every=2&since=10":      {},
+		"every=2&since=8.5":     {10},
+		"every=5&limit=1000000": {5, 10},
+	} {
+		if got := times(query); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", query, got, want)
+		}
+	}
+	for _, query := range []string{"every=0", "every=-1", "every=often"} {
+		if code := get(t, server.URL+"/api/history?"+query, nil); code != 400 {
+			t.Errorf("%s: status %d", query, code)
+		}
+	}
+}
+
+// page is a dashboard of one file, served next to the API.
+func servePage(t *testing.T) *httptest.Server {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><title>line</title>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "js", "main.js"), []byte("export {};"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer((&Server{Store: telemetry.NewStore(10), WebDir: dir}).Handler())
+	t.Cleanup(server.Close)
+	return server
+}
+
+func fetch(t *testing.T, method, url string) (*http.Response, string) {
+	t.Helper()
+	request, _ := http.NewRequest(method, url, nil)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response, string(body)
+}
+
+func TestTheDashboardIsServedNextToTheAPI(t *testing.T) {
+	server := servePage(t)
+
+	response, body := fetch(t, "GET", server.URL+"/")
+	if response.StatusCode != 200 || !strings.Contains(body, "<title>line</title>") {
+		t.Fatalf("/: status %d, body %q", response.StatusCode, body)
+	}
+	if got := response.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
+		t.Errorf("/: content type %q", got)
+	}
+	// A rebuilt page must be seen, and the page may reach only this gateway.
+	if response.Header.Get("Cache-Control") != "no-cache" {
+		t.Errorf("/: cache control %q", response.Header.Get("Cache-Control"))
+	}
+	if policy := response.Header.Get("Content-Security-Policy"); !strings.Contains(policy, "default-src 'self'") {
+		t.Errorf("/: policy %q", policy)
+	}
+
+	response, _ = fetch(t, "GET", server.URL+"/js/main.js")
+	if got := response.Header.Get("Content-Type"); response.StatusCode != 200 || !strings.Contains(got, "javascript") {
+		t.Errorf("/js/main.js: status %d, content type %q", response.StatusCode, got)
+	}
+
+	// The API is still the API, and what does not exist is not the page.
+	var state State
+	if code := get(t, server.URL+"/api/state", &state); code != 200 {
+		t.Errorf("/api/state: status %d", code)
+	}
+	for _, path := range []string{"/api/nothing", "/nothing.js", "/js/../../etc/passwd"} {
+		if response, _ := fetch(t, "GET", server.URL+path); response.StatusCode != 404 {
+			t.Errorf("%s: status %d", path, response.StatusCode)
+		}
+	}
+	if response, _ := fetch(t, "PUT", server.URL+"/index.html"); response.StatusCode != 405 {
+		t.Errorf("PUT /index.html: status %d", response.StatusCode)
+	}
+}
+
+func TestWithoutADashboardThereIsNoPage(t *testing.T) {
+	server, _ := serve(t, nil)
+	if response, _ := fetch(t, "GET", server.URL+"/"); response.StatusCode != 404 {
+		t.Errorf("/: status %d", response.StatusCode)
+	}
 }

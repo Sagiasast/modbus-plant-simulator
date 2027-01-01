@@ -1,12 +1,14 @@
 // Package api serves the state of the line over HTTP: REST for the current
 // state and the history, WebSocket for a live stream, and the fault that the
-// proxy puts on the controller's link.
+// proxy puts on the controller's link. It can also serve the files of the
+// dashboard, which uses all of these from a browser.
 package api
 
 import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -28,6 +30,9 @@ type Server struct {
 	// SetSetpoints writes new setpoints to the plant. nil if the gateway may
 	// not change them.
 	SetSetpoints func(plant.Setpoints) error
+	// WebDir is the folder of the dashboard's files, served at /. Empty if
+	// the gateway serves no page.
+	WebDir string
 }
 
 // State is the answer of GET /api/state.
@@ -47,7 +52,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/fault", s.putFault)
 	mux.HandleFunc("GET /api/setpoints", s.getSetpoints)
 	mux.HandleFunc("PUT /api/setpoints", s.putSetpoints)
+	if s.WebDir != "" {
+		mux.Handle("GET /", s.web())
+	}
 	return mux
+}
+
+// web serves the dashboard: static files that the browser runs. They must
+// not be cached without asking, or a rebuilt page keeps showing the old one.
+// The policy lets the page load and reach nothing but this gateway.
+func (s *Server) web() http.Handler {
+	files := http.FileServerFS(os.DirFS(s.WebDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'")
+		files.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -74,11 +96,14 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, state)
 }
 
-// history serves GET /api/history?since=SIM_TIME_S&limit=N: the newest N
-// samples after that simulated time, oldest first.
+// history serves GET /api/history?since=SIM_TIME_S&limit=N&every=K: the
+// newest N samples after that simulated time, oldest first. With every=K only
+// each K-th is kept, counted back from the newest, which is always there: a
+// long history for a chart without its full weight.
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	since := math.Inf(-1)
 	limit := defaultHistory
+	every := 1
 	query := r.URL.Query()
 	if text := query.Get("since"); text != "" {
 		value, err := strconv.ParseFloat(text, 64)
@@ -96,7 +121,28 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
-	writeJSON(w, http.StatusOK, s.Store.History(since, limit))
+	if text := query.Get("every"); text != "" {
+		value, err := strconv.Atoi(text)
+		if err != nil || value < 1 {
+			writeError(w, http.StatusBadRequest, "every must be a positive number")
+			return
+		}
+		every = value
+	}
+	if every == 1 {
+		writeJSON(w, http.StatusOK, s.Store.History(since, limit))
+		return
+	}
+	all := s.Store.History(since, math.MaxInt)
+	thinned := make([]plant.Sample, 0, min(limit, len(all)/every+1))
+	first := (len(all) - 1) % every // so that the last one kept is the newest
+	for i := max(first, 0); i < len(all); i += every {
+		thinned = append(thinned, all[i])
+	}
+	if len(thinned) > limit {
+		thinned = thinned[len(thinned)-limit:]
+	}
+	writeJSON(w, http.StatusOK, thinned)
 }
 
 // stream serves GET /api/ws: the latest sample at once, then every new one,

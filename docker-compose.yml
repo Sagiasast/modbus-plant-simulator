@@ -2,21 +2,27 @@
 #
 #   controller ──Modbus──> gateway (proxy) ──Modbus──> plant
 #                          gateway ──────────Modbus──> plant   (read only)
-#   you ──HTTP, WebSocket──> gateway
+#   you ──browser: the dashboard, HTTP, WebSocket──> gateway
 #
 # The controller reaches the plant through the gateway's proxy, so the gateway
 # can break that link on request: see "The gateway" in README.md.
 services:
   plant:
     build: ./services/plant
+    # How fast the line runs against the clock: 1 is real time, 10 is ten
+    # times as fast, 0 is as fast as the machine allows.
+    #   TIME_SCALE=10 docker compose up
+    command: ["--time-scale", "${TIME_SCALE:-1}"]
     ports:
       - "1502:1502"  # Modbus TCP, see docs/register-map.md
 
   gateway:
-    build: ./services/gateway
+    build:
+      context: ./services  # needs the dashboard, which it serves
+      dockerfile: gateway/Dockerfile
     command: ["-plant", "plant:1502"]
     ports:
-      - "8080:8080"  # REST and WebSocket
+      - "8080:8080"  # the dashboard at http://localhost:8080, REST and WebSocket
     depends_on:
       - plant
 

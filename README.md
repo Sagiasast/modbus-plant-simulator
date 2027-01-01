@@ -6,12 +6,14 @@ cures in a heated double-belt press.
 
 It is built as a set of small services: a C++20 plant model, a controller that
 only sees the plant over the network, a Go gateway, Python test scenarios and
-a Qt dashboard.
+a dashboard in the browser.
 
-Status: **step 3 of 5**. The plant model with its foam chemistry runs as a
+Status: **step 4 of 5**. The plant model with its foam chemistry runs as a
 service on Modbus TCP, the controller holds the oven and belt temperatures
 over that link, and the gateway serves what happens on the line as REST and
-WebSocket. Scenarios run the three together.
+WebSocket, and as a dashboard. Scenarios run them together.
+
+![The dashboard: state of the system, the line from the side with its live values, temperatures over time, and the setpoints](docs/dashboard.jpg)
 
 ![Side view of the line: coils, preheating oven, foam lay-down, double-belt press, saw](docs/line.svg)
 
@@ -26,7 +28,7 @@ typical values, not those of a particular manufacturer or foam system.
 | `services/controller` | C++20 | Temperature loops for oven and belts, line speed, Modbus TCP client | done |
 | `services/gateway` | Go | Records telemetry, serves REST and WebSocket to the dashboard and the tests, injects faults | done |
 | `tests/sil` | Python | Software-in-the-loop: scenarios against the three services as running processes | done |
-| `services/dashboard` | Qt/QML | Line view with oven, belt and product temperatures, runs natively | step 4 |
+| `services/dashboard` | TypeScript | The operator's page: the line live, its history, setpoints and faults. Served by the gateway | done |
 | `firmware/esp32` | C++ | The controller on hardware, Modbus RTU over RS485 | step 5 |
 
 The plant and the controller stay in C++ because they run the timed loops. Go
@@ -235,13 +237,16 @@ Celsius, kW, heater commands and cure as fractions.
   small buffer. One that stops reading loses its connection, and neither the
   recording nor the other clients are held up.
 - **No dependencies.** Modbus and the server side of WebSocket are written by
-  hand on the standard library, and the image is one static binary of 9 MB.
+  hand on the standard library, and the image is one static binary and the
+  files of the dashboard, 9 MB together.
 - **The register map is generated.** `registers_gen.go` is written by
   `plant_server --print-register-map-go`, and a test of the plant fails if it
   differs from the C++ header.
 
 `-csv FILE` records every sample to a file. A plant that stands still in
-lockstep gives no new samples.
+lockstep gives no new samples. `-web FOLDER` serves the dashboard from that
+folder at `/`. `GET /api/history` also takes `every=K` and then keeps each
+K-th sample, ending at the newest: a long history for a chart.
 
 ```sh
 ./build/plant_server &
@@ -251,6 +256,53 @@ curl localhost:8080/api/state
 curl -X PUT -d '{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[60,65,65]}' localhost:8080/api/setpoints
 curl -X PUT -d '{"mode":"cut"}' localhost:8080/api/fault     # heaters drop after 5 s
 curl -X PUT -d '{"mode":"none"}' localhost:8080/api/fault    # the controller comes back
+```
+
+## The dashboard
+
+`http://localhost:8080` shows the line in a browser. It is a page of static
+files that the gateway serves, and it uses nothing but the gateway's API.
+
+- **The state of the system** in four signs: the stream from the gateway, the
+  plant, the controller's link and the heaters. When the plant forces its
+  heaters off, a banner says so.
+- **The line from the side**, to scale along its length: coils, oven, foam
+  head, the double-belt press with its three zones, saw. Each heated unit
+  carries its temperature, setpoint, heater and power; the sheets and the
+  panel carry their temperatures where they are measured.
+- **Three charts** over the last 5, 15 or 60 minutes of line time:
+  temperatures with their setpoints, cure at the press exit, and heaters.
+  They show the values under the pointer, can be read with the arrow keys,
+  and each opens as a table.
+- **Setpoints**: a form that writes the whole recipe. It shows what the plant
+  stored, which for the line speed is in steps of 0.06 m/min.
+- **Fault on the controller's link**: none, cut or delay.
+
+It is written in TypeScript with no framework and no library at run time: the
+charts are drawn as SVG by hand. The TypeScript compiler is the only
+dependency, and only for building.
+
+- **Line time, not clock time.** The charts run on the time of the line, so a
+  plant that runs at ten times real time or in lockstep still gives a true
+  picture.
+- **What comes in is checked once.** The page reads each sample by the names
+  of its fields. `services/dashboard/tests/sample.json` is one real sample:
+  the page's tests read it, a test of the gateway compares it with what the
+  gateway writes, and a scenario compares it with what the running services
+  send. A renamed field fails a test and not a chart.
+- **A heater that is forced off is shown as off.** The plant keeps the last
+  command in its registers while its timeout holds the heaters down. The page
+  shows what the heater does.
+- **Old values step back.** Without the gateway or the plant the last values
+  stay on screen, dimmed.
+
+```sh
+npm --prefix services/dashboard ci           # once: the TypeScript compiler
+npm --prefix services/dashboard run build    # writes services/dashboard/dist
+./build/plant_server --time-scale 10 &       # ten times real time, to see something soon
+./build-gateway/gateway -web services/dashboard/dist &
+./build-controller/controller --port 1503 &
+open http://localhost:8080
 ```
 
 ## Build, test, run
@@ -267,7 +319,11 @@ ctest --test-dir build-controller --output-on-failure
 go test -C services/gateway -race ./...
 go build -C services/gateway -o ../../build-gateway/gateway ./cmd/gateway
 
-python3 -m unittest discover -s tests/sil -v   # the three services together
+npm --prefix services/dashboard ci
+npm --prefix services/dashboard test
+npm --prefix services/dashboard run build
+
+python3 -m unittest discover -s tests/sil -v   # the services together
 
 ./build/plant_headless --out out        # batch run with built-in thermostats
 python3 tools/plot_run.py out
@@ -278,7 +334,10 @@ Or in containers:
 ```sh
 docker compose build     # compiles and runs the unit tests inside the images
 docker compose up        # plant on localhost:1502, gateway on localhost:8080
+open http://localhost:8080                       # the dashboard
 curl localhost:8080/api/state
+
+TIME_SCALE=10 docker compose up                  # the line at ten times real time
 ```
 
 ## What the tests check
@@ -320,16 +379,24 @@ curl localhost:8080/api/state
 | Gateway, store | ring order, history by time and limit, a stuck subscriber is dropped without waiting |
 | Gateway, poller | one sample per change, a lost plant is reported and found again |
 | Gateway, proxy | passes through unchanged, cut drops and refuses, delay holds requests back |
-| Gateway, API | field names, history queries, fault and setpoint requests; WebSocket handshake, stream, ping, close |
+| Gateway, API | field names, history queries with thinning, fault and setpoint requests; WebSocket handshake, stream, ping, close |
+| Gateway, page | the dashboard is served next to the API with its headers, and not without `-web` |
+| Dashboard, samples | a real sample is read field by field; a gateway that speaks differently is named |
+| Dashboard, history | order by line time, repeats left out, a restarted plant starts anew, merged with the gateway's history |
+| Dashboard, charts | thinning keeps every peak; axis and time marks on round numbers; a share stays within 0 to 100 % |
+| Dashboard, recipe | units of the form, decimal comma, limits; what cannot be meant is named and not sent |
+| Dashboard, line | a heater forced off counts as off; time in the press from its length and the speed |
 | Scenario, watching | the gateway serves what the plant measures and does not change a lockstep run |
 | Scenario, link cut | the gateway cuts the link, the plant drops its heaters, the controller reconnects |
 | Scenario, recipe in production | new setpoints through the gateway are followed without a restart, the oven loop is not disturbed |
 | Scenario, recipe of the line | setpoints survive a controller restart, are no sign of life, impossible ones are refused |
+| Scenario, dashboard | every file the page asks for is served; a sample of the running services has the shape the page reads |
 
 CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
 UBSan and ThreadSanitizer, drives the running service with the Python client,
-tests the gateway with the Go race detector, runs the scenarios with the three
-services as processes, and builds the container images.
+tests the gateway with the Go race detector, type-checks and tests the
+dashboard, runs the scenarios with the services as processes, and builds the
+container images.
 
 ## Roadmap
 
@@ -348,5 +415,7 @@ services as processes, and builds the container images.
    - 3c. Go gateway: telemetry, REST and WebSocket, fault injection. **Done.**
    - 3d. Setpoints that can be changed while the controller runs. **Done.**
    - 3e. Setpoints chosen for a cure target instead of by hand.
-4. Qt/QML dashboard.
+4. Dashboard.
+   - 4a. Web page in TypeScript, served by the gateway. **Done.**
+   - 4b. Qt/QML operator panel that runs natively, on the same API.
 5. ESP32 controller over RS485, hardware in the loop.

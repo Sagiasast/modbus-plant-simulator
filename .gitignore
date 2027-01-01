@@ -1,6 +1,9 @@
 build/
 build-*/
 out/
+node_modules/
+dist/
+build-test/
 __pycache__/
 *.pyc
 .venv/

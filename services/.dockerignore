@@ -1,0 +1,5 @@
+# What a build makes is made again inside the image.
+**/node_modules
+**/dist
+**/build-test
+**/.DS_Store

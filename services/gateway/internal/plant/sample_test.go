@@ -1,7 +1,9 @@
 package plant
 
 import (
+	"encoding/json"
 	"math"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -163,5 +165,60 @@ func TestSetpointsHaveARangeThatMakesSense(t *testing.T) {
 		if sp.Validate() == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// shape reduces JSON to what a reader of it relies on: the names, and what
+// kind of value each holds.
+func shape(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for key, inner := range v {
+			out[key] = shape(inner)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, inner := range v {
+			out[i] = shape(inner)
+		}
+		return out
+	case float64:
+		return "number"
+	case bool:
+		return "boolean"
+	case string:
+		return "string"
+	default:
+		return "null"
+	}
+}
+
+// The dashboard is written in another language and reads a sample by the
+// names of its fields. Its tests read the same file, so a field that is
+// renamed, added or removed here fails on one side or the other.
+func TestASampleHasTheShapeTheDashboardReads(t *testing.T) {
+	const path = "../../../dashboard/tests/sample.json"
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the dashboard's sample is part of this test: %v", err)
+	}
+	var want any
+	if err := json.Unmarshal(text, &want); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+
+	sample := Sample{WallTime: time.Unix(1, 0), Setpoints: &Setpoints{}}
+	encoded, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(shape(got), shape(want)) {
+		t.Errorf("a sample no longer has the shape of %s\n got: %v\nwant: %v", path, shape(got), shape(want))
 	}
 }

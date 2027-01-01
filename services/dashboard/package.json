@@ -1,0 +1,15 @@
+{
+  "name": "panel-line-dashboard",
+  "private": true,
+  "type": "module",
+  "description": "The operator's page of the panel line, served by the gateway",
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "build": "rm -rf dist && tsc -p tsconfig.json && cp static/index.html static/style.css dist/",
+    "test": "rm -rf build-test && tsc -p tsconfig.test.json && node --test \"build-test/tests/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}

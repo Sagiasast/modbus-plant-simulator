@@ -1,0 +1,52 @@
+{
+  "wall_time": "2027-01-01T10:30:35.2Z",
+  "sim_time_s": 1237.6,
+  "step_count": 12376,
+  "steps_pending": 0,
+  "lockstep": false,
+  "comm_timeout": false,
+  "oven_c": 60.01,
+  "belt_c": [
+    54.39,
+    54.85,
+    53.2
+  ],
+  "sheet_oven_exit_c": 53.39,
+  "sheet_laydown_c": 49.05,
+  "face_bottom_press_exit_c": 53.56,
+  "face_top_press_exit_c": 53.6,
+  "core_press_exit_c": 150.96,
+  "cure_min_press_exit": 0.8533,
+  "cure_core_press_exit": 1,
+  "oven_power_kw": 16.27,
+  "press_power_kw": [
+    40,
+    40,
+    40
+  ],
+  "line_speed_m_s": 0.1,
+  "produced_m": 122.5,
+  "overruns": 1,
+  "worst_lateness_ms": 12.1,
+  "commands": {
+    "line_speed_m_s": 0.1,
+    "oven_heater": 0.5423,
+    "press_heater": [
+      1,
+      1,
+      1
+    ],
+    "run_mode": 0,
+    "time_scale": 10,
+    "comm_timeout_s": 5
+  },
+  "setpoints": {
+    "line_speed_m_s": 0.1,
+    "oven_c": 60,
+    "belt_c": [
+      58,
+      60,
+      60
+    ]
+  }
+}

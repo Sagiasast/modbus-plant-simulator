@@ -83,6 +83,28 @@ jobs:
       - name: Test, with the race detector
         run: go test -race ./...
 
+  dashboard:
+    name: dashboard
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/dashboard/package-lock.json
+      - name: Install the compiler
+        run: npm ci
+      - name: Types
+        run: npm run check
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
   sil:
     name: software in the loop
     runs-on: ubuntu-24.04
@@ -100,6 +122,13 @@ jobs:
           cache: false
       - name: Build the gateway
         run: go build -C services/gateway -o ../../build-gateway/gateway ./cmd/gateway
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/dashboard/package-lock.json
+      - name: Build the dashboard
+        run: npm --prefix services/dashboard ci && npm --prefix services/dashboard run build
       - name: Scenarios, the three services as processes
         run: python3 -m unittest discover -s tests/sil -v
 

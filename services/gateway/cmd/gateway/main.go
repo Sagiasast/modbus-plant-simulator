@@ -2,7 +2,8 @@
 // through it.
 //
 // It reads the plant over Modbus TCP, keeps the recent history, and serves it
-// as REST and WebSocket to the dashboard and the test scenarios. The only
+// as REST and WebSocket to the dashboard and the test scenarios. It can serve
+// the dashboard's files too, so that one address is the whole system. The only
 // thing it writes to the plant are the setpoints, which the plant keeps for
 // the controller. It never writes a command and never grants a step. To
 // inject a fault it runs a proxy that the controller connects through, and
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -39,16 +41,17 @@ func main() {
 	interval := flag.Duration("poll", 200*time.Millisecond, "time between two reads of the plant")
 	history := flag.Int("history", 36000, "samples kept in memory")
 	csvPath := flag.String("csv", "", "file to record every sample to, empty for none")
+	webDir := flag.String("web", "", "folder of the dashboard's files to serve at /, empty for none")
 	flag.Parse()
 
 	logger := log.New(os.Stdout, "gateway: ", 0)
-	if err := run(logger, *plantAddr, *listen, *proxyAddr, *csvPath, *interval, *history); err != nil {
+	if err := run(logger, *plantAddr, *listen, *proxyAddr, *csvPath, *webDir, *interval, *history); err != nil {
 		logger.Printf("%v", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath string, interval time.Duration, history int) error {
+func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath, webDir string, interval time.Duration, history int) error {
 	if interval <= 0 || history < 1 {
 		return errors.New("-poll and -history must be positive")
 	}
@@ -68,6 +71,14 @@ func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath string, inter
 		}
 		defer client.Close()
 		return client.WriteHolding(registers.HoldingSetpointLineSpeed, values)
+	}
+
+	if webDir != "" {
+		if _, err := os.Stat(filepath.Join(webDir, "index.html")); err != nil {
+			return fmt.Errorf("-web: no dashboard in %s, build it first: %w", webDir, err)
+		}
+		server.WebDir = webDir
+		logger.Printf("dashboard from %s", webDir)
 	}
 
 	var recorder *telemetry.Recorder
