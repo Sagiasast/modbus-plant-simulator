@@ -279,6 +279,44 @@ TEST(PanelLine, ANewFoamTravelsWithTheProduct) {
   EXPECT_EQ(line.sample(exit).recipe_id, 2);
 }
 
+TEST(PanelLine, TheFoamFrontIsWhereTheFoamChanges) {
+  const LineParams p = LineParams::reference();
+  PanelLine line = in_production(p);
+  EXPECT_EQ(line.foam_front(), 0.0);  // one foam all along
+
+  line.set_recipe(panel::Recipe::pir(), 2);
+  EXPECT_EQ(line.foam_front(), 0.0);  // chosen, not laid yet
+  // A minute at 6 m/min: the new foam is 6 m behind the lay-down.
+  for (int k = 0; k < 600; ++k) line.step(0.1);
+  const double front = line.foam_front();
+  EXPECT_NEAR(front, p.laydown_position() + 6.0, p.slice_length);
+  EXPECT_EQ(line.sample(front - p.slice_length).recipe_id, 2);
+  EXPECT_EQ(line.sample(front + p.slice_length).recipe_id, 1);
+
+  // It travels with the product, and a second change is the one it names.
+  for (int k = 0; k < 600; ++k) line.step(0.1);
+  EXPECT_NEAR(line.foam_front(), front + 6.0, 1e-6);
+  line.set_recipe(panel::Recipe::pur(), 1);
+  for (int k = 0; k < 100; ++k) line.step(0.1);
+  EXPECT_NEAR(line.foam_front(), p.laydown_position() + 1.0, p.slice_length);
+
+  // Once the last of the old foam has left the line there is none.
+  for (int k = 0; k < 6000; ++k) line.step(0.1);
+  EXPECT_EQ(line.foam_front(), 0.0);
+}
+
+TEST(PanelLine, ProducedLengthGrowsWithEveryStep) {
+  PanelLine line{LineParams::reference()};
+  line.set_line_speed(0.1);
+  double before = line.produced_length();
+  for (int k = 0; k < 100; ++k) {
+    line.step(0.1);
+    EXPECT_NEAR(line.produced_length() - before, 0.01, 1e-9);
+    before = line.produced_length();
+  }
+  EXPECT_NEAR(line.produced_length(), 1.0, 1e-9);
+}
+
 TEST(PanelLine, FoamInThePressGoesOnReactingByItsOwnRecipe) {
   // Belts that hold their temperature, so that what happens at the entry of
   // the press cannot reach the exit through them.

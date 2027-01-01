@@ -33,6 +33,9 @@ type Server struct {
 	// SetFoam chooses the foam the plant lays from now on. nil if the gateway
 	// may not change it.
 	SetFoam func(plant.Foam) error
+	// SetPanel tells the saw what to cut: the length of the panels and the
+	// cure they need. nil if the gateway may not change it.
+	SetPanel func(plant.PanelSpec) error
 	// WebDir is the folder of the dashboard's files, served at /. Empty if
 	// the gateway serves no page.
 	WebDir string
@@ -57,6 +60,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/setpoints", s.putSetpoints)
 	mux.HandleFunc("GET /api/foam", s.getFoam)
 	mux.HandleFunc("PUT /api/foam", s.putFoam)
+	mux.HandleFunc("GET /api/panel", s.getPanel)
+	mux.HandleFunc("PUT /api/panel", s.putPanel)
 	if s.WebDir != "" {
 		mux.Handle("GET /", s.web())
 	}
@@ -336,4 +341,53 @@ func (s *Server) putFoam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]plant.Foam{"foam": *body.Foam})
+}
+
+// getPanel serves what the saw is asked to cut, as of the last read.
+func (s *Server) getPanel(w http.ResponseWriter, _ *http.Request) {
+	sample, ok := s.Store.Latest()
+	if !ok {
+		writeError(w, http.StatusNotFound, "the plant has not been read yet")
+		return
+	}
+	writeJSON(w, http.StatusOK, plant.PanelSpec{Length: sample.PanelLength, CureRequired: sample.CureRequired})
+}
+
+// putPanel serves PUT /api/panel with a body like
+// {"length_m":3.0,"cure_required":0.9}. Both are needed: they go to the
+// plant in one write.
+//
+// The saw cuts the new length from the next panel on: the one it is cutting
+// keeps the length it was begun with. The required cure counts from the next
+// cut. The answer is what was written.
+func (s *Server) putPanel(w http.ResponseWriter, r *http.Request) {
+	if s.SetPanel == nil {
+		writeError(w, http.StatusNotFound, "this gateway may not change the panel")
+		return
+	}
+	var body struct {
+		Length       *float64 `json:"length_m"`
+		CureRequired *float64 `json:"cure_required"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, `body must be JSON like {"length_m":3.0,"cure_required":0.9}`)
+		return
+	}
+	if body.Length == nil || body.CureRequired == nil {
+		writeError(w, http.StatusBadRequest, "length_m and cure_required are both needed")
+		return
+	}
+	spec := plant.PanelSpec{Length: *body.Length, CureRequired: *body.CureRequired}
+	if err := spec.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.SetPanel(spec); err != nil {
+		writeError(w, http.StatusBadGateway, "the plant did not take the panel: "+err.Error())
+		return
+	}
+	// Answer with what the registers now hold: they have a fixed resolution.
+	writeJSON(w, http.StatusOK, plant.PanelSpecFromRegisters(spec.Registers()))
 }

@@ -20,17 +20,24 @@
 ///   - temperatures are absolute, in 0.01 K.
 namespace panel::reg {
 
-inline constexpr std::uint16_t kMapVersion = 3;
+inline constexpr std::uint16_t kMapVersion = 4;
 inline constexpr std::size_t kPressZones = 3;
+/// Panels the saw remembers, the last one cut first.
+inline constexpr std::size_t kPanelsKept = 4;
+/// The profile of the product along the line: a point every kProfileSpacing
+/// metres, the first at the oven entry.
+inline constexpr std::size_t kProfilePoints = 23;
+inline constexpr double kProfileSpacing = 2.0;
 
 /// Holding registers (function codes 03, 06, 16): the commands the controller
 /// writes, the settings of the plant service, and the recipe of the line.
 ///
-/// The recipe is what the operator of the line chooses: the setpoints and the
-/// foam. The setpoints are not used by the plant. It only keeps them:
+/// The recipe is what the operator of the line chooses: the setpoints, the
+/// foam and the panel. The setpoints are not used by the plant. It only keeps them:
 /// whoever operates the line writes them, the controller reads them every
 /// cycle. They are 0 until somebody has set them. The foam is used by the
-/// plant itself: it is what the foam head lays from then on.
+/// plant itself: it is what the foam head lays from then on. So is the panel:
+/// the length the saw cuts to and the cure a panel needs to pass.
 namespace holding {
 inline constexpr std::uint16_t kLineSpeed = 0;
 inline constexpr std::uint16_t kOvenHeater = 1;
@@ -43,7 +50,9 @@ inline constexpr std::uint16_t kSetpointLineSpeed = 9;
 inline constexpr std::uint16_t kSetpointOven = 10;
 inline constexpr std::uint16_t kSetpointBelt = 11;  ///< first of kPressZones
 inline constexpr std::uint16_t kFoam = 14;          ///< kFoamPur or kFoamPir
-inline constexpr std::uint16_t kCount = 15;
+inline constexpr std::uint16_t kPanelLength = 15;
+inline constexpr std::uint16_t kCureRequired = 16;
+inline constexpr std::uint16_t kCount = 17;
 }  // namespace holding
 
 /// Input registers, measured by the plant (function code 04).
@@ -70,7 +79,17 @@ inline constexpr std::uint16_t kOverruns = 25;
 inline constexpr std::uint16_t kWorstLateness = 26;
 inline constexpr std::uint16_t kFoamLaydown = 27;
 inline constexpr std::uint16_t kFoamPressExit = 28;
-inline constexpr std::uint16_t kCount = 29;
+inline constexpr std::uint16_t kPanelsCut = 29;       ///< 2 registers
+inline constexpr std::uint16_t kPanelsRejected = 31;  ///< 2 registers
+inline constexpr std::uint16_t kStrandPastSaw = 33;
+inline constexpr std::uint16_t kPanelLength = 34;   ///< first of kPanelsKept
+inline constexpr std::uint16_t kPanelCure = 38;     ///< first of kPanelsKept
+inline constexpr std::uint16_t kPanelStatus = 42;   ///< first of kPanelsKept
+inline constexpr std::uint16_t kProfileFace = 46;   ///< first of kProfilePoints
+inline constexpr std::uint16_t kProfileCore = 69;   ///< first of kProfilePoints
+inline constexpr std::uint16_t kProfileCure = 92;   ///< first of kProfilePoints
+inline constexpr std::uint16_t kFoamFront = 115;
+inline constexpr std::uint16_t kCount = 116;
 }  // namespace input
 
 // register = value * scale
@@ -89,6 +108,17 @@ inline constexpr std::uint16_t kStatusCommTimeout = 1U << 1;  ///< heaters force
 
 inline constexpr std::uint16_t kModeFreeRunning = 0;
 inline constexpr std::uint16_t kModeLockstep = 1;
+
+/// What became of a panel the saw remembers.
+inline constexpr std::uint16_t kPanelNone = 0;  ///< no panel yet in this place
+inline constexpr std::uint16_t kPanelGood = 1;
+inline constexpr std::uint16_t kPanelRejected = 2;
+
+/// What the `panel_length` and `cure_required` registers take and start with.
+inline constexpr std::uint16_t kPanelLengthMin = 200;      ///< cm
+inline constexpr std::uint16_t kPanelLengthMax = 1200;     ///< cm
+inline constexpr std::uint16_t kPanelLengthDefault = 300;  ///< cm
+inline constexpr std::uint16_t kCureRequiredDefault = 9000;  ///< 0.01 %
 
 /// Foam formulations, as the registers name them.
 inline constexpr std::uint16_t kFoamNone = 0;  ///< no foam chemistry, or bare sheets
@@ -134,8 +164,8 @@ struct RegisterInfo {
   std::string_view description;
 };
 
-[[nodiscard]] const std::array<RegisterInfo, 11>& holding_map() noexcept;
-[[nodiscard]] const std::array<RegisterInfo, 22>& input_map() noexcept;
+[[nodiscard]] const std::array<RegisterInfo, 13>& holding_map() noexcept;
+[[nodiscard]] const std::array<RegisterInfo, 32>& input_map() noexcept;
 
 /// The map as the Markdown document kept in docs/register-map.md.
 void print_markdown(std::ostream& out);

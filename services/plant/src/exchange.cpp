@@ -30,6 +30,10 @@ bool value_allowed(std::uint16_t address, std::uint16_t value, bool foam_selecta
     return value <= 10000;
   }
   if (address == kRunMode) return value <= reg::kModeLockstep;
+  if (address == kPanelLength) {
+    return value >= reg::kPanelLengthMin && value <= reg::kPanelLengthMax;
+  }
+  if (address == kCureRequired) return value <= 10000;
   return true;
 }
 
@@ -38,6 +42,8 @@ bool value_allowed(std::uint16_t address, std::uint16_t value, bool foam_selecta
 Exchange::Exchange(std::uint16_t foam) : foam_selectable_{foam != reg::kFoamNone} {
   holding_[reg::holding::kTimeScale] = 100;  // real time
   holding_[reg::holding::kFoam] = foam;
+  holding_[reg::holding::kPanelLength] = reg::kPanelLengthDefault;
+  holding_[reg::holding::kCureRequired] = reg::kCureRequiredDefault;
   input_[reg::input::kMapVersion] = reg::kMapVersion;
 }
 

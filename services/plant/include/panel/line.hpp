@@ -160,8 +160,13 @@ class PanelLine {
   [[nodiscard]] double line_speed() const noexcept { return speed_; }
   /// Label of the foam that is laid now, 0 on a line without a recipe.
   [[nodiscard]] std::uint16_t recipe_id() const noexcept { return laid_id_; }
-  /// Metres of product that have left the line.
-  [[nodiscard]] double produced_length() const noexcept { return produced_; }
+  /// Metres of product that have left the line. It grows with every step of
+  /// a running line, not with every cross-section that leaves.
+  [[nodiscard]] double produced_length() const noexcept { return produced_ + offset_; }
+  /// Where the foam on the line changes from one formulation to another [m],
+  /// or 0 where it is all the same. With more than one change on the line it
+  /// is the one that was laid last.
+  [[nodiscard]] double foam_front() const noexcept;
 
   [[nodiscard]] const EquipmentState& oven() const noexcept { return oven_; }
   [[nodiscard]] std::size_t press_zone_count() const noexcept { return press_.size(); }

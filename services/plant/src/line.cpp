@@ -238,6 +238,17 @@ ProductSample PanelLine::sample(double position) const noexcept {
           .recipe_id = f < 0.5 ? a.recipe_id : b.recipe_id};
 }
 
+double PanelLine::foam_front() const noexcept {
+  for (std::size_t i = 0; i + 1 < slices_.size(); ++i) {
+    const Slice& a = at(i);
+    const Slice& b = at(i + 1);
+    if (a.foamed && b.foamed && a.recipe_id != b.recipe_id) {
+      return slice_position(i) + 0.5 * params_.slice_length;
+    }
+  }
+  return 0.0;
+}
+
 Station PanelLine::station_at(double position) const noexcept {
   if (position < params_.oven.length) return {StationKind::Oven, 0};
   if (position < params_.laydown_position()) return {StationKind::Gap, 0};

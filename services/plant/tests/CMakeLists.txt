@@ -19,6 +19,7 @@ add_executable(plant_tests
   modbus_test.cpp
   registers_test.cpp
   runner_test.cpp
+  saw_test.cpp
   server_test.cpp)
 target_link_libraries(plant_tests PRIVATE plant_service plant_options GTest::gtest_main)
 # The generated register map files are checked against the code.

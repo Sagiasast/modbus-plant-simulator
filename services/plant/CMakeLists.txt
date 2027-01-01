@@ -34,7 +34,8 @@ endif()
 add_library(panel_line
   src/chemistry.cpp
   src/column.cpp
-  src/line.cpp)
+  src/line.cpp
+  src/saw.cpp)
 target_include_directories(panel_line PUBLIC include)
 target_link_libraries(panel_line PRIVATE plant_options)
 

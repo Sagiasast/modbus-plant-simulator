@@ -76,7 +76,14 @@ class Dashboard(unittest.TestCase):
         # The page's tests read this file as "what the gateway sends". Here the
         # real plant, controller and gateway say whether that is still true.
         fixture = json.loads(FIXTURE.read_text())
-        self.assertEqual(shape(self.sample), shape(fixture))
+        # How many panels the saw has cut by now is not part of the shape:
+        # one panel has the shape of every other.
+        sample = dict(self.sample)
+        panels, known = sample.pop("panels"), fixture.pop("panels")
+        self.assertEqual(shape(sample), shape(fixture))
+        self.assertGreater(len(panels), 0)
+        for panel in panels:
+            self.assertEqual(shape(panel), shape(known[0]))
 
     def test_the_api_is_still_the_api(self) -> None:
         self.assertEqual(self.gateway.get("/api/state")["plant"], {"connected": True})

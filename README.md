@@ -132,6 +132,16 @@ PUR to PIR the foam head lays PIR at once, and for one pass through the press,
 4 minutes at 6 m/min, the press holds both: PUR ahead, PIR behind it. The
 first PUR panels leave as they would have without the change.
 
+**A saw cuts the strand into panels.** It stands 1.5 m behind the press exit
+and cuts every panel length of travel, 3 m unless another length between 2
+and 12 m is chosen. A new length is cut from the next panel on. Each panel is
+judged by the least cured foam that passed the saw in it: below the required
+cure, 0.90 unless chosen otherwise, it is counted as rejected. So the panels
+of a cold start-up are rejected and those of a line at temperature are taken.
+The plant remembers the last four panels, and it reports the product at 23
+places along the line, 2 m apart, and where the front between two foams is
+after a change.
+
 ## The plant service
 
 `plant_server` steps the model every 100 ms and serves Modbus TCP on port 1502.
@@ -227,14 +237,19 @@ in memory, and serves it over HTTP on port 8080.
 | `PUT /api/setpoints` | A new recipe: `{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60]}` |
 | `GET /api/foam` | The foam that was chosen, the one being laid and the one leaving the press |
 | `PUT /api/foam` | Another foam from now on: `{"foam":"pur"}` or `{"foam":"pir"}` |
+| `GET /api/panel` | What the saw is asked to cut: the length of a panel and the cure it needs |
+| `PUT /api/panel` | Another panel from the next cut on: `{"length_m":3.0,"cure_required":0.9}`, 2 to 12 m and 0 to 1 |
 | `GET /healthz` | The gateway is up |
 
 A sample is every measurement and command in engineering units: degrees
-Celsius, kW, heater commands and cure as fractions.
+Celsius, kW, heater commands and cure as fractions. It also carries what the
+saw has cut (`panels_cut`, `panels_rejected`, and the last four `panels`,
+newest first), the `profile` of the product along the line, and the place of
+the front between two foams, `foam_front_m`.
 
 - **It never commands the plant.** The only registers it can write are the
-  recipe of the line, which is what an operator chooses: the five setpoints
-  and the foam. Each has a Modbus client of its own that refuses any other
+  recipe of the line, which is what an operator chooses: the five setpoints,
+  the foam, and the panel the saw cuts. Each has a Modbus client of its own that refuses any other
   address before a byte is sent. A command write would look like a live
   controller to the plant's timeout, and a step grant would break a lockstep
   run. The recipe is neither.
@@ -264,6 +279,7 @@ K-th sample, ending at the newest: a long history for a chart.
 curl localhost:8080/api/state
 curl -X PUT -d '{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[60,65,65]}' localhost:8080/api/setpoints
 curl -X PUT -d '{"foam":"pir"}' localhost:8080/api/foam      # PIR from now on
+curl -X PUT -d '{"length_m":4.5,"cure_required":0.9}' localhost:8080/api/panel   # 4.5 m panels
 curl -X PUT -d '{"mode":"cut"}' localhost:8080/api/fault     # heaters drop after 5 s
 curl -X PUT -d '{"mode":"none"}' localhost:8080/api/fault    # the controller comes back
 ```
@@ -277,9 +293,19 @@ files that the gateway serves, and it uses nothing but the gateway's API.
   plant, the controller's link and the heaters. When the plant forces its
   heaters off, a banner says so.
 - **The line from the side**, to scale along its length: coils, oven, foam
-  head, the double-belt press with its three zones, saw. Each heated unit
-  carries its temperature, setpoint, heater and power; the sheets and the
-  panel carry their temperatures where they are measured.
+  head, the double-belt press with its three zones, the saw and its table.
+  Each heated unit carries its temperature, setpoint, heater and power; the
+  sheets and the panel carry their temperatures where they are measured.
+- **The drawing runs with the line.** Sheets, coils and belts move at the
+  line speed over the length produced, the saw cuts where the plant's saw
+  does, and the cut panels leave on the table. A heater glows as it works,
+  the foam rises behind the foam head, a change of foam travels through the
+  press as a front, and a panel that was cut below the required cure is
+  marked with its cure. A fault on the controller's link is written under
+  the press. With reduced motion asked for, nothing moves between samples.
+- **The panel coloured by foam, temperature or cure**, from the profile the
+  plant reports every 2 m. Pointing at a place on the line tells what the
+  product is like there, and on the table what became of that panel.
 - **Three charts** over the last 5, 15 or 60 minutes of line time:
   temperatures with their setpoints, cure at the press exit, and heaters.
   They show the values under the pointer, can be read with the arrow keys,
@@ -288,6 +314,7 @@ files that the gateway serves, and it uses nothing but the gateway's API.
   included. It shows what the plant stored, which for the line speed is in
   steps of 0.06 m/min. After a change of foam the drawing names the foam at
   the foam head and the one at the press exit, which differ for one pass.
+- **Panel**: the length the saw cuts to, and the cure a panel needs to pass.
 - **Fault on the controller's link**: none, cut or delay.
 
 It is written in TypeScript with no framework and no library at run time: the
@@ -377,6 +404,8 @@ RECIPE=pir docker compose up                     # start with the PIR foam
 | Runner, lockstep | exactly the granted steps; the same script gives identical registers |
 | Runner, timeout | heaters drop out when requests stop and return with the next one |
 | Runner, foam | a new foam is laid at once and reaches the press exit one pass later; a plant without chemistry has none to choose |
+| Saw | a panel every panel length, a new length from the next panel on; a panel is judged by its least cured part; deterministic |
+| Runner, saw and profile | panels, rejects and the strand behind the saw in the registers; the product along the line; the foam front; produced length in centimetres |
 | Server | real TCP: split and merged frames, garbage, vanishing clients, client limit |
 | Service, real time | loop and protocol handler make zero heap allocations |
 | PI loop | proportional and integral action, output limits, no wind-up at either limit |
@@ -390,22 +419,25 @@ RECIPE=pir docker compose up                     # start with the PIR foam
 | Scenario, recipe change | hotter belts cure further, a faster line cures less |
 | Scenario, free running | controller follows the plant against the clock and stops with heaters off |
 | Gateway, Modbus | byte-exact requests, refused and missing responses, timeouts; writes only inside the range it was given |
-| Gateway, samples | every register decoded; another map version or a short image is refused |
+| Gateway, samples | every register decoded, panels and profiles included; another map version, a short image or an unknown foam or panel status is refused |
 | Gateway, store | ring order, history by time and limit, a stuck subscriber is dropped without waiting |
 | Gateway, poller | one sample per change, a lost plant is reported and found again |
 | Gateway, proxy | passes through unchanged, cut drops and refuses, delay holds requests back |
-| Gateway, API | field names, history queries with thinning, fault and setpoint requests; WebSocket handshake, stream, ping, close |
+| Gateway, API | field names, history queries with thinning, fault, setpoint, foam and panel requests; WebSocket handshake, stream, ping, close |
 | Gateway, page | the dashboard is served next to the API with its headers, and not without `-web` |
 | Dashboard, samples | a real sample is read field by field; a gateway that speaks differently is named |
 | Dashboard, history | order by line time, repeats left out, a restarted plant starts anew, merged with the gateway's history |
 | Dashboard, charts | thinning keeps every peak; axis and time marks on round numbers; a share stays within 0 to 100 % |
 | Dashboard, recipe | units of the form, decimal comma, limits; what cannot be meant is named and not sent |
 | Dashboard, line | a heater forced off counts as off; time in the press from its length and the speed |
+| Dashboard, motion | the drawing runs at line speed between samples and never backwards; it rests when the line is not heard from |
+| Dashboard, saw and product | the blade, the strand and the panels on the table from what the plant reports; the product between two places of the profile; colour scales; which foam lies where; the fault in words |
 | Scenario, watching | the gateway serves what the plant measures and does not change a lockstep run |
 | Scenario, link cut | the gateway cuts the link, the plant drops its heaters, the controller reconnects |
 | Scenario, recipe in production | new setpoints through the gateway are followed without a restart, the oven loop is not disturbed |
 | Scenario, recipe of the line | setpoints survive a controller restart, are no sign of life, impossible ones are refused |
 | Scenario, foam change | PIR chosen through the gateway during PUR production: laid at once, at the press exit one pass later and hotter; foams that do not exist are refused |
+| Scenario, saw | a panel every panel length of travel, a new length from the next panel on; start-up panels rejected, hot ones taken; impossible panels refused; the profile along the line, and the front of a new foam travelling with the product |
 | Scenario, dashboard | every file the page asks for is served; a sample of the running services has the shape the page reads |
 
 CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
@@ -431,7 +463,9 @@ container images.
    - 3c. Go gateway: telemetry, REST and WebSocket, fault injection. **Done.**
    - 3d. Setpoints that can be changed while the controller runs. **Done.**
    - 3e. Foam chosen while the line runs, PUR or PIR. **Done.**
-   - 3f. Setpoints chosen for a cure target instead of by hand.
+   - 3f. A saw that cuts the strand into panels and rejects the uncured
+     ones; the product seen along the whole line. **Done.**
+   - 3g. Setpoints chosen for a cure target instead of by hand.
 4. Dashboard.
    - 4a. Web page in TypeScript, served by the gateway. **Done.**
    - 4b. Qt/QML operator panel that runs natively, on the same API.

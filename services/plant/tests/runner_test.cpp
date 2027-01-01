@@ -321,6 +321,109 @@ TEST(Runner, APlantWithoutFoamChemistryReportsNoFoam) {
   EXPECT_EQ(input(exchange, reg::input::kFoamPressExit), reg::kFoamNone);
 }
 
+// ---- the saw and the product along the line -----------------------------------
+
+TEST(Runner, TheSawCutsToTheLengthOfItsRegister) {
+  Rig rig;
+  write(rig.exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(rig.exchange, reg::holding::kLineSpeed, 100);
+  write(rig.exchange, reg::holding::kStepGrant, 700);  // 7 m
+  drain(rig.runner);
+  EXPECT_EQ(input32(rig.exchange, reg::input::kPanelsCut), 2U);
+  EXPECT_EQ(input32(rig.exchange, reg::input::kPanelsRejected), 0U);
+  EXPECT_EQ(input(rig.exchange, reg::input::kStrandPastSaw), 100);  // cm
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelLength), 300);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelCure), 10000);  // the threaded panel
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelStatus), reg::kPanelGood);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelStatus + 1), reg::kPanelGood);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelStatus + 2), reg::kPanelNone);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelLength + 2), 0);
+
+  write(rig.exchange, reg::holding::kPanelLength, 250);
+  write(rig.exchange, reg::holding::kStepGrant, 500);  // 12 m: 3, 3, 3, 2.5
+  drain(rig.runner);
+  EXPECT_EQ(input32(rig.exchange, reg::input::kPanelsCut), 4U);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelLength), 250);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelLength + 1), 300);
+  EXPECT_EQ(input(rig.exchange, reg::input::kStrandPastSaw), 50);
+}
+
+TEST(Runner, CountsThePanelsCutBelowTheRequiredCure) {
+  Rig rig;  // cold belts: what is laid now is not cured when it is cut
+  write(rig.exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(rig.exchange, reg::holding::kLineSpeed, 100);
+  write(rig.exchange, reg::holding::kStepGrant, 3650);  // 36.5 m
+  drain(rig.runner);
+  EXPECT_EQ(input32(rig.exchange, reg::input::kPanelsCut), 12U);
+  const std::uint32_t rejected = input32(rig.exchange, reg::input::kPanelsRejected);
+  EXPECT_GT(rejected, 0U);
+  EXPECT_LT(rejected, 12U);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelStatus), reg::kPanelRejected);
+  EXPECT_LT(input(rig.exchange, reg::input::kPanelCure), 9000);
+
+  write(rig.exchange, reg::holding::kCureRequired, 0);
+  write(rig.exchange, reg::holding::kStepGrant, 300);
+  drain(rig.runner);
+  EXPECT_EQ(input32(rig.exchange, reg::input::kPanelsRejected), rejected);
+  EXPECT_EQ(input(rig.exchange, reg::input::kPanelStatus), reg::kPanelGood);
+}
+
+TEST(Runner, ProducedLengthIsCountedInCentimetres) {
+  Rig rig;
+  write(rig.exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(rig.exchange, reg::holding::kLineSpeed, 100);
+  write(rig.exchange, reg::holding::kStepGrant, 7);
+  drain(rig.runner);
+  EXPECT_EQ(input32(rig.exchange, reg::input::kProducedLength), 7U);  // 0.1 s at 0.1 m/s each
+}
+
+TEST(Runner, TheProfilesFollowTheProductAlongTheLine) {
+  Rig rig;
+  write(rig.exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(rig.exchange, reg::holding::kLineSpeed, 100);
+  write(rig.exchange, reg::holding::kOvenHeater, 10000);
+  write(rig.exchange, reg::holding::kStepGrant, 4000);  // 400 s: fresh foam all along the press
+  drain(rig.runner);
+  const auto face = [&](std::size_t i) {
+    return input(rig.exchange, static_cast<std::uint16_t>(reg::input::kProfileFace + i));
+  };
+  const auto core = [&](std::size_t i) {
+    return input(rig.exchange, static_cast<std::uint16_t>(reg::input::kProfileCore + i));
+  };
+  const auto cure = [&](std::size_t i) {
+    return input(rig.exchange, static_cast<std::uint16_t>(reg::input::kProfileCure + i));
+  };
+  // The sheets warm up through the oven: 0, 2, 4, 6 m.
+  EXPECT_NEAR(face(0), 29315, 50);  // just in: still at 20 degC
+  EXPECT_GT(face(1), face(0));
+  EXPECT_GT(face(3), face(1));
+  // Bare sheets have no core of their own and no cure.
+  EXPECT_EQ(core(2), face(2));
+  EXPECT_EQ(cure(3), 0);
+  // The foam reacts on its way through the press: 10 m, 20 m, 30 m.
+  EXPECT_GT(core(10), core(5) + 2000);
+  EXPECT_GT(cure(10), cure(5));
+  EXPECT_GE(cure(15), cure(10));
+  // The point at the oven exit is the sensor that stands there.
+  EXPECT_EQ(face(3), input(rig.exchange, reg::input::kSheetOvenExit));
+  // The last point is the end of the line.
+  EXPECT_GT(face(reg::kProfilePoints - 1), 0);
+}
+
+TEST(Runner, TheFoamFrontTravelsFromTheFoamHead) {
+  FoamRig rig;
+  write(rig.exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(rig.exchange, reg::holding::kLineSpeed, 100);
+  write(rig.exchange, reg::holding::kStepGrant, 100);
+  drain(rig.runner);
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamFront), 0);
+
+  write(rig.exchange, reg::holding::kFoam, reg::kFoamPir);
+  write(rig.exchange, reg::holding::kStepGrant, 1000);  // 10 m behind the lay-down at 8 m
+  drain(rig.runner);
+  EXPECT_NEAR(input(rig.exchange, reg::input::kFoamFront), 1800, 50);  // cm
+}
+
 // ---- communication timeout ----------------------------------------------------
 
 TEST(Runner, HeatersDropOutWhenTheControllerGoesQuiet) {

@@ -40,8 +40,33 @@ func referenceRegisters() (input, holding []uint16) {
 	// A change of foam under way: PIR is laid, PUR still leaves the press.
 	input[registers.InputFoamLaydown] = registers.FoamPir
 	input[registers.InputFoamPressExit] = registers.FoamPur
+	// The front between them is 13.5 m into the line.
+	input[registers.InputFoamFront] = 1350
+	// The saw: 178 panels so far, and 1.42 m of the next one.
+	input[registers.InputPanelsCut], input[registers.InputPanelsCut+1] = 0x0001, 0x0002 // 65 538
+	input[registers.InputPanelsRejected+1] = 9
+	input[registers.InputStrandPastSaw] = 142
+	// It remembers three: the last one was cut to the new length, the one
+	// before it was rejected. The fourth place is still empty.
+	for i, panel := range [][3]uint16{
+		{450, 9036, registers.PanelGood},
+		{300, 8712, registers.PanelRejected},
+		{300, 9104, registers.PanelGood},
+		{0, 0, registers.PanelNone},
+	} {
+		input[registers.InputPanelLength+i] = panel[0]
+		input[registers.InputPanelCure+i] = panel[1]
+		input[registers.InputPanelStatus+i] = panel[2]
+	}
+	// Profiles that say where each point is: 20 degC at the oven entry and
+	// one degree more with every point, the core ten above the face.
+	for i := 0; i < registers.ProfilePoints; i++ {
+		input[registers.InputProfileFace+i] = uint16(29315 + 100*i)
+		input[registers.InputProfileCore+i] = uint16(30315 + 100*i)
+		input[registers.InputProfileCure+i] = uint16(400 * i)
+	}
 
-	holding = []uint16{100, 5422, 766, 188, 145, 1, 0, 100, 50, 100, 33315, 32815, 33315, 33315, registers.FoamPir}
+	holding = []uint16{100, 5422, 766, 188, 145, 1, 0, 100, 50, 100, 33315, 32815, 33315, 33315, registers.FoamPir, 450, 8500}
 	return input, holding
 }
 
@@ -84,6 +109,24 @@ func TestDecodesEveryRegister(t *testing.T) {
 		FoamSelected:  FoamPir,
 		FoamLaydown:   FoamPir,
 		FoamPressExit: FoamPur,
+
+		PanelLength:    4.5,
+		CureRequired:   0.85,
+		PanelsCut:      65538,
+		PanelsRejected: 9,
+		StrandPastSaw:  1.42,
+		Panels: Panels{
+			{Length: 4.5, CureMin: 0.9036},
+			{Length: 3, CureMin: 0.8712, Rejected: true},
+			{Length: 3, CureMin: 0.9104},
+		},
+		Profile:   Profile{Spacing: 2},
+		FoamFront: 13.5,
+	}
+	for i := 0; i < registers.ProfilePoints; i++ {
+		want.Profile.Face[i] = float64(20 + i)
+		want.Profile.Core[i] = float64(30 + i)
+		want.Profile.CureMin[i] = round(0.04*float64(i), 4)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got\n%+v\nwant\n%+v", got, want)
@@ -215,7 +258,13 @@ func TestASampleHasTheShapeTheDashboardReads(t *testing.T) {
 		t.Fatalf("%s: %v", path, err)
 	}
 
-	sample := Sample{WallTime: time.Unix(1, 0), Setpoints: &Setpoints{}}
+	// As many panels as the file has: the list grows with the cuts, and one
+	// panel has the shape of every other.
+	panels, _ := want.(map[string]any)["panels"].([]any)
+	if len(panels) == 0 {
+		t.Fatalf("%s has no panels, so it does not show what one looks like", path)
+	}
+	sample := Sample{WallTime: time.Unix(1, 0), Setpoints: &Setpoints{}, Panels: make(Panels, len(panels))}
 	encoded, err := json.Marshal(sample)
 	if err != nil {
 		t.Fatal(err)
@@ -266,5 +315,138 @@ func TestRefusesAFoamThatIsNotInTheMap(t *testing.T) {
 	holding[registers.HoldingFoam] = 9
 	if _, err := Decode(input, holding, time.Time{}); err == nil {
 		t.Error("holding: accepted")
+	}
+}
+
+// ---- the saw ----------------------------------------------------------------------------
+
+func TestBeforeTheFirstCutThereAreNoPanels(t *testing.T) {
+	input, holding := referenceRegisters()
+	for i := 0; i < registers.PanelsKept; i++ {
+		input[registers.InputPanelLength+i] = 0
+		input[registers.InputPanelCure+i] = 0
+		input[registers.InputPanelStatus+i] = registers.PanelNone
+	}
+	got, err := Decode(input, holding, time.Time{})
+	if err != nil || got.Panels == nil || len(got.Panels) != 0 {
+		t.Fatalf("%#v, %v", got.Panels, err)
+	}
+	// A reader goes through the list without asking whether there is one:
+	// it is empty, not null. Also in a sample that was never decoded.
+	for name, sample := range map[string]Sample{"decoded": got, "empty": {}} {
+		text, err := json.Marshal(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back map[string]any
+		if err := json.Unmarshal(text, &back); err != nil {
+			t.Fatal(err)
+		}
+		if list, ok := back["panels"].([]any); !ok || len(list) != 0 {
+			t.Errorf("%s: panels is %#v", name, back["panels"])
+		}
+	}
+}
+
+func TestAllThePanelsThePlantRemembersAreServed(t *testing.T) {
+	input, holding := referenceRegisters()
+	input[registers.InputPanelLength+3] = 1200
+	input[registers.InputPanelCure+3] = 0 // cut from the bare sheets of a start-up
+	input[registers.InputPanelStatus+3] = registers.PanelRejected
+	got, err := Decode(input, holding, time.Time{})
+	if err != nil || len(got.Panels) != registers.PanelsKept {
+		t.Fatalf("%+v, %v", got.Panels, err)
+	}
+	if last := got.Panels[3]; last != (CutPanel{Length: 12, CureMin: 0, Rejected: true}) {
+		t.Fatalf("%+v", last)
+	}
+}
+
+// A status this gateway has no name for is not passed on as good or bad.
+func TestRefusesAPanelStatusThatIsNotInTheMap(t *testing.T) {
+	for i := 0; i < registers.PanelsKept; i++ {
+		input, holding := referenceRegisters()
+		input[registers.InputPanelStatus+i] = 3
+		if _, err := Decode(input, holding, time.Time{}); err == nil {
+			t.Errorf("panel %d: accepted", i)
+		}
+	}
+}
+
+func TestAProfileHasAPointEveryTwoMetres(t *testing.T) {
+	input, holding := referenceRegisters()
+	got, err := Decode(input, holding, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := json.Marshal(got.Profile)
+	var back map[string]any
+	if err := json.Unmarshal(text, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back["spacing_m"] != 2.0 {
+		t.Fatalf("spacing %v", back["spacing_m"])
+	}
+	for _, name := range []string{"face_c", "core_c", "cure_min"} {
+		if list, _ := back[name].([]any); len(list) != 23 {
+			t.Errorf("%s has %d points", name, len(list))
+		}
+	}
+	// The last point is the end of the line, 44 m from the oven entry.
+	if got.Profile.Face[22] != 42 || got.Profile.Core[22] != 52 || got.Profile.CureMin[22] != 0.88 {
+		t.Fatalf("%+v", got.Profile)
+	}
+}
+
+func TestALineWithOneFoamHasNoFront(t *testing.T) {
+	input, holding := referenceRegisters()
+	input[registers.InputFoamFront] = 0
+	if got, err := Decode(input, holding, time.Time{}); err != nil || got.FoamFront != 0 {
+		t.Fatalf("%v, %v", got.FoamFront, err)
+	}
+}
+
+func TestAPanelGoesToRegistersAndBack(t *testing.T) {
+	spec := PanelSpec{Length: 4.5, CureRequired: 0.85}
+	raw := spec.Registers()
+	if want := []uint16{450, 8500}; !reflect.DeepEqual(raw, want) {
+		t.Fatalf("registers %v, want %v", raw, want)
+	}
+	if back := PanelSpecFromRegisters(raw); back != spec {
+		t.Fatalf("back %+v", back)
+	}
+	// What a register cannot hold is rounded, not cut off.
+	if raw := (PanelSpec{Length: 2.999, CureRequired: 0.89999}).Registers(); raw[0] != 300 || raw[1] != 9000 {
+		t.Fatalf("2.999 m at 0.89999 became %v", raw)
+	}
+}
+
+func TestAPanelHasARangeTheSawCanCut(t *testing.T) {
+	for _, good := range []PanelSpec{{3, 0.9}, {2, 0}, {12, 1}} {
+		if err := good.Validate(); err != nil {
+			t.Errorf("%+v: %v", good, err)
+		}
+	}
+	nan := math.NaN()
+	bad := map[string]PanelSpec{
+		"too short":       {1.99, 0.9},
+		"too long":        {12.01, 0.9},
+		"no length":       {0, 0.9},
+		"not a length":    {nan, 0.9},
+		"more than cured": {3, 1.01},
+		"less than none":  {3, -0.01},
+		"not a cure":      {3, nan},
+	}
+	for name, spec := range bad {
+		if spec.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Whatever passes fits the range the plant takes.
+	for _, spec := range []PanelSpec{{2, 0}, {12, 1}} {
+		raw := spec.Registers()
+		if raw[0] < registers.PanelLengthMin || raw[0] > registers.PanelLengthMax || raw[1] > registers.FractionScale {
+			t.Errorf("%+v became %v", spec, raw)
+		}
 	}
 }

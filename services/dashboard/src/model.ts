@@ -18,6 +18,25 @@ export type Foam = "none" | "pur" | "pir";
 /** How a foam is written on the page. */
 export const FOAM_NAME: Record<Foam, string> = { none: "no foam chemistry", pur: "PUR", pir: "PIR" };
 
+/** One panel as the saw cut it. */
+export interface CutPanel {
+  length_m: number;
+  /** The least cured point of it, as it passed the saw, 0 to 1. */
+  cure_min: number;
+  rejected: boolean;
+}
+
+/**
+ * The product along the line: a value every `spacing_m`, the first at the
+ * oven entry. Before the foam is laid the core is the bottom sheet.
+ */
+export interface Profile {
+  spacing_m: number;
+  face_c: number[];
+  core_c: number[];
+  cure_min: number[];
+}
+
 /** What the controller has last written to the plant. */
 export interface Commands {
   line_speed_m_s: number;
@@ -57,6 +76,18 @@ export interface Sample {
   foam_selected: Foam;
   foam_laydown: Foam;
   foam_press_exit: Foam;
+  /** Where the foam changes to the one laid before, from the oven entry; 0 for one foam. */
+  foam_front_m: number;
+  /** What the saw is asked to cut, and the cure a panel needs to pass. */
+  panel_length_m: number;
+  cure_required: number;
+  panels_cut: number;
+  panels_rejected: number;
+  /** Strand that has passed the saw since its last cut. */
+  strand_past_saw_m: number;
+  /** The last panels cut, the newest first. */
+  panels: CutPanel[];
+  profile: Profile;
 }
 
 /** Whether the gateway reaches the plant. */
@@ -130,6 +161,49 @@ function perZone(from: Json, key: string): number[] {
   return value as number[];
 }
 
+function numbers(from: Json, key: string): number[] {
+  const value = from[key];
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "number" && Number.isFinite(v))) {
+    throw new Error(`${key} is not a list of numbers`);
+  }
+  return value as number[];
+}
+
+function parsePanels(value: unknown): CutPanel[] {
+  if (!Array.isArray(value)) {
+    throw new Error("panels is not a list");
+  }
+  return value.map((item) => {
+    const from = object(item, "a panel");
+    return { length_m: number(from, "length_m"), cure_min: number(from, "cure_min"), rejected: boolean(from, "rejected") };
+  });
+}
+
+function parseProfile(value: unknown): Profile {
+  const from = object(value, "profile");
+  const profile = {
+    spacing_m: number(from, "spacing_m"),
+    face_c: numbers(from, "face_c"),
+    core_c: numbers(from, "core_c"),
+    cure_min: numbers(from, "cure_min"),
+  };
+  const points = profile.face_c.length;
+  if (!(profile.spacing_m > 0) || points < 2 || profile.core_c.length !== points || profile.cure_min.length !== points) {
+    throw new Error("profile is not three lists of the same places");
+  }
+  return profile;
+}
+
+export interface PanelChoice {
+  length_m: number;
+  cure_required: number;
+}
+
+export function parsePanelChoice(value: unknown): PanelChoice {
+  const from = object(value, "panel");
+  return { length_m: number(from, "length_m"), cure_required: number(from, "cure_required") };
+}
+
 export function parseSetpoints(value: unknown): Setpoints {
   const from = object(value, "setpoints");
   return {
@@ -177,6 +251,14 @@ export function parseSample(value: unknown): Sample {
     foam_selected: foam(from, "foam_selected"),
     foam_laydown: foam(from, "foam_laydown"),
     foam_press_exit: foam(from, "foam_press_exit"),
+    foam_front_m: number(from, "foam_front_m"),
+    panel_length_m: number(from, "panel_length_m"),
+    cure_required: number(from, "cure_required"),
+    panels_cut: number(from, "panels_cut"),
+    panels_rejected: number(from, "panels_rejected"),
+    strand_past_saw_m: number(from, "strand_past_saw_m"),
+    panels: parsePanels(from["panels"]),
+    profile: parseProfile(from["profile"]),
   };
 }
 
@@ -554,21 +636,159 @@ export function foamNote(sample: Sample): string {
   return "";
 }
 
+// ---- the link and the heaters, in words ------------------------------------
+
+export interface Notice {
+  kind: "critical" | "warning";
+  text: string;
+}
+
+/**
+ * What is wrong between controller and plant, for the drawing of the line,
+ * or null. Forced-off heaters are the consequence and come first; a fault on
+ * the link is the cause and is told while the heaters still work.
+ */
+export function linkNotice(sample: Sample, fault: FaultStatus | null): Notice | null {
+  if (sample.comm_timeout) {
+    return {
+      kind: "critical",
+      text: `Heaters forced off: no command for ${sample.commands.comm_timeout_s.toFixed(0)} s`,
+    };
+  }
+  if (fault?.mode === "cut") {
+    const after = sample.commands.comm_timeout_s;
+    return {
+      kind: "critical",
+      text:
+        "Controller link cut" +
+        (after > 0 ? `: the heaters go off ${after.toFixed(0)} s after the last command` : ""),
+    };
+  }
+  if (fault?.mode === "delay") {
+    return { kind: "warning", text: `Controller link delayed by ${fault.delay_ms} ms` };
+  }
+  return null;
+}
+
+// ---- the panel: what the saw cuts ------------------------------------------
+
+/** The limits of the gateway for the panel, in the units of the form. */
+export const PANEL_LIMITS = {
+  lengthM: { min: 2, max: 12 },
+  curePercent: { min: 0, max: 100 },
+} as const;
+
+export interface PanelText {
+  length: string;
+  cure: string;
+}
+
+export type PanelResult = { ok: true; panel: PanelChoice } | { ok: false; error: string };
+
+export function panelText(panel: PanelChoice): PanelText {
+  return {
+    length: String(Number(panel.length_m.toFixed(2))),
+    cure: String(Number((panel.cure_required * 100).toFixed(2))),
+  };
+}
+
+export function readPanel(text: PanelText): PanelResult {
+  try {
+    const length = field(text.length, "Panel length", PANEL_LIMITS.lengthM, "m");
+    const cure = field(text.cure, "Cure required", PANEL_LIMITS.curePercent, "%");
+    return { ok: true, panel: { length_m: length, cure_required: cure / 100 } };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+// ---- the product along the line --------------------------------------------
+
+export interface Product {
+  face_c: number;
+  core_c: number;
+  cure_min: number;
+}
+
+/** The product at a place on the line, between the two places of the profile next to it. */
+export function productAt(profile: Profile, metres: number): Product {
+  const last = profile.face_c.length - 1;
+  const u = Math.min(Math.max(metres / profile.spacing_m, 0), last);
+  const i = Math.min(Math.floor(u), last - 1);
+  const f = u - i;
+  const between = (values: number[]): number =>
+    (values[i] as number) + f * ((values[i + 1] as number) - (values[i] as number));
+  return { face_c: between(profile.face_c), core_c: between(profile.core_c), cure_min: between(profile.cure_min) };
+}
+
+/** What the panel in the drawing is coloured by. */
+export type Tint = "foam" | "temperature" | "cure";
+
+/** The temperatures the colours of the drawing span, in °C. */
+export const HEAT_RANGE_C: [number, number] = [20, 180];
+/**
+ * Cold to hot. Every step can be told from the page behind it, light or
+ * dark, since the sheets are lines of two pixels in these colours.
+ */
+export const HEAT_COLORS = ["#3d6fd1", "#9a4fc0", "#e0457b", "#f58a2c", "#f7d038"];
+/** Liquid to cured. */
+export const CURE_COLORS = ["#f3e9c6", "#7cc4a4", "#1f6f6b"];
+
+/** The colour at `share` (0 to 1) of the way through `colors`, as #rrggbb. */
+export function ramp(colors: string[], share: number): string {
+  const u = Math.min(Math.max(Number.isFinite(share) ? share : 0, 0), 1) * (colors.length - 1);
+  const i = Math.min(Math.floor(u), colors.length - 2);
+  const f = u - i;
+  const channel = (color: string, at: number): number => parseInt(color.slice(1 + 2 * at, 3 + 2 * at), 16);
+  const mixed = [0, 1, 2].map((at) => {
+    const from = channel(colors[i] as string, at);
+    return Math.round(from + f * (channel(colors[i + 1] as string, at) - from));
+  });
+  return `#${mixed.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export const heatColor = (celsius: number): string =>
+  ramp(HEAT_COLORS, (celsius - HEAT_RANGE_C[0]) / (HEAT_RANGE_C[1] - HEAT_RANGE_C[0]));
+export const cureColor = (fraction: number): string => ramp(CURE_COLORS, fraction);
+
+/**
+ * The foam on either side of a change. The line has two foams to choose
+ * from, so the one laid before is the other one.
+ */
+export function foamBefore(laid: Foam): Foam {
+  return laid === "pur" ? "pir" : laid === "pir" ? "pur" : "none";
+}
+
+/** Which foam the product is made of at a place behind the foam head. */
+export function foamAt(sample: Sample, metres: number): Foam {
+  return sample.foam_front_m > 0 && metres > sample.foam_front_m
+    ? foamBefore(sample.foam_laydown)
+    : sample.foam_laydown;
+}
+
+/**
+ * How far behind the foam head the foam has risen to the top sheet, in
+ * metres. The plant does not model the rise: the page takes half a minute
+ * for it, which is what such foams need, so a faster line shows a longer
+ * wedge of liquid.
+ */
+export function foamRise(lineSpeedMPerS: number): number {
+  return Math.min(6, Math.max(1, lineSpeedMPerS * 30));
+}
+
 // ---- the line in motion ---------------------------------------------------
 //
 // The plant reports how much panel it has made and how fast it runs. From
-// these two the page moves the drawing: the sheets, the coils, the belts.
-//
-// What comes after the press is not in the plant: it has no saw. The saw and
-// the cut panels are drawn from the length produced alone, with the lengths
-// below, so that the strand is seen to end up as panels. They show nothing
-// that is measured.
+// these two the page moves the drawing between two samples: the sheets, the
+// coils, the belts, the strand under the saw and the cut panels.
 
-/** Length of a cut panel, as the page draws it. */
-export const PANEL_M = 3;
-/** Where the saw waits, in metres from the oven entry. */
+/** Where the saw stands: 1.5 m behind the press (Saw::kBehindPress in the plant). */
 export const SAW_M = EXIT_M + 1.5;
-/** How far the saw travels with the strand while it cuts. */
+/**
+ * How far the saw travels with the strand while it cuts. The plant counts a
+ * panel at the moment the saw starts into the strand; the page shows the
+ * blade go through over this length before the panel comes free.
+ */
 export const CUT_M = 1;
 /** Length of the drawing behind the press: the saw and the table. */
 export const RUNOUT_M = 8;
@@ -586,19 +806,34 @@ export const COAST_S = 1;
 /**
  * How fast the line runs past the eye `elapsedS` seconds after a sample, in
  * metres per second of the clock. A line in lockstep moves when it is
- * stepped, not with the clock, and one that is not heard from is taken to
- * stand.
+ * stepped and one that runs as fast as it can has no pace to tell: for
+ * these it is `observed`, what the samples themselves have shown. A line
+ * that is not heard from is taken to stand.
  */
-export function pace(sample: Sample, elapsedS: number): number {
-  if (sample.lockstep || elapsedS > COAST_S) {
+export function pace(sample: Sample, elapsedS: number, observed = 0): number {
+  if (elapsedS > COAST_S) {
     return 0;
+  }
+  if (sample.lockstep || sample.commands.time_scale === 0) {
+    return Math.max(0, observed);
   }
   return Math.max(0, sample.line_speed_m_s * sample.commands.time_scale);
 }
 
+/**
+ * The pace the samples show: the length between two of them over the time
+ * between their arrival, evened out over a few.
+ */
+export function observedPace(before: number, metres: number, seconds: number): number {
+  if (!(seconds > 0) || !(metres >= 0)) {
+    return before;
+  }
+  return before + 0.3 * (metres / seconds - before);
+}
+
 /** The length produced, `elapsedS` seconds of the clock after a sample said it. */
-export function travelled(sample: Sample, elapsedS: number): number {
-  return sample.produced_m + pace(sample, 0) * Math.min(Math.max(elapsedS, 0), COAST_S);
+export function travelled(sample: Sample, elapsedS: number, observed = 0): number {
+  return sample.produced_m + pace(sample, 0, observed) * Math.min(Math.max(elapsedS, 0), COAST_S);
 }
 
 /** How much of what the drawing is off it makes up in a second, while running. */
@@ -609,16 +844,15 @@ const LEAN = 0.3;
  * the line is at `target` and runs at `rate` metres per second.
  *
  * The drawing runs at the speed of the line and only leans towards the
- * target: samples come unevenly and in steps of the register, and a drawing
- * that chased each one would stutter and step back (the plant counts the
- * length produced in steps of half a metre). So a running line is
- * drawn between half and one and a half times its speed, never backwards.
- * Only a line that stands is moved straight to where it is. A jump of more
- * than a panel is another run of the plant and is taken at once.
+ * target: samples come unevenly, and a drawing that chased each one would
+ * stutter and step back. So a running line is drawn between half and one
+ * and a half times its speed, never backwards. Only a line that stands is
+ * moved straight to where it is. A jump of more than a few metres is
+ * another run of the plant and is taken at once.
  */
 export function follow(shown: number, target: number, rate: number, dt: number): number {
   const off = target - shown;
-  if (!Number.isFinite(shown) || Math.abs(off) > PANEL_M) {
+  if (!Number.isFinite(shown) || Math.abs(off) > 3) {
     return target;
   }
   const time = Math.max(dt, 0);
@@ -635,41 +869,57 @@ export interface Saw {
   cutting: boolean;
 }
 
+/** A cut panel on the table. */
+export interface TablePanel extends CutPanel {
+  /** Its rear end, in metres from the oven entry. */
+  rear_m: number;
+  /** Metres the line had produced when the saw started into its rear end. */
+  cut_at_m: number;
+}
+
+/** Everything behind the press at one moment. */
+export interface Table {
+  saw: Saw;
+  /** Where the uncut strand ends, in metres from the oven entry. */
+  strand_end_m: number;
+  /** The panels that have come free and are still on the table, the newest first. */
+  panels: TablePanel[];
+}
+
 /**
- * The saw after `produced` metres: it starts a cut every PANEL_M, travels
- * with the strand for CUT_M while it cuts, and is back before the next.
+ * The saw, the strand and the cut panels, `ahead` metres of production
+ * after `sample` (or before it, when negative: the drawing may lag a sample
+ * by a few centimetres).
  */
-export function saw(produced: number): Saw {
-  const since = ((produced % PANEL_M) + PANEL_M) % PANEL_M;
-  if (since < CUT_M) {
-    return { offset_m: since, cutting: true };
+export function table(sample: Sample, ahead: number): Table {
+  let since = sample.strand_past_saw_m + ahead;
+  let cut = sample.panels;
+  if (since < 0) {
+    // The drawing is not at the last cut yet: that panel is still strand.
+    const last = cut[0];
+    since = last === undefined ? 0 : Math.max(0, since + last.length_m);
+    cut = cut.slice(1);
   }
-  return { offset_m: Math.max(0, 2 * CUT_M - since), cutting: false };
-}
+  const produced = sample.produced_m + ahead;
 
-/** How many panels have been cut off the strand. */
-export function panelsCut(produced: number): number {
-  return Math.max(0, Math.floor((produced - CUT_M) / PANEL_M));
-}
+  const saw: Saw =
+    since < CUT_M
+      ? { offset_m: since, cutting: cut.length > 0 }
+      : { offset_m: Math.max(0, 2 * CUT_M - since), cutting: false };
 
-/** Where the uncut strand ends, in metres from the oven entry. */
-export function strandEnd(produced: number): number {
-  return SAW_M + produced - panelsCut(produced) * PANEL_M;
-}
-
-/**
- * The rear ends of the cut panels that are still on the table, the last one
- * cut first, in metres from the oven entry.
- */
-export function panelsOnTable(produced: number): number[] {
-  const rears: number[] = [];
-  for (let cut = panelsCut(produced); cut >= 1; cut--) {
-    const sinceCut = produced - cut * PANEL_M;
-    const rear = SAW_M + sinceCut + TABLE_LEAD * (sinceCut - CUT_M);
-    if (rear >= END_M) {
-      break;
+  // Until the blade is through, the panel in front is still on the strand.
+  const attached = since < CUT_M ? cut[0] : undefined;
+  const panels: TablePanel[] = [];
+  let sinceCut = since;
+  for (const panel of cut) {
+    if (panel !== attached) {
+      const rear = SAW_M + sinceCut + TABLE_LEAD * (sinceCut - CUT_M);
+      if (rear >= END_M) {
+        break;
+      }
+      panels.push({ ...panel, rear_m: rear, cut_at_m: produced - sinceCut });
     }
-    rears.push(rear);
+    sinceCut += panel.length_m;
   }
-  return rears;
+  return { saw, strand_end_m: SAW_M + since + (attached?.length_m ?? 0), panels };
 }

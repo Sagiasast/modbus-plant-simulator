@@ -3,6 +3,7 @@ package modbus
 import (
 	"bytes"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,7 +104,7 @@ func TestReportsARefusedRequestAndStaysUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.ReadInput(20, 20); err == nil { // past the end of the map
+	if _, err := c.ReadInput(registers.InputCount-10, 20); err == nil { // past the end of the map
 		t.Fatal("accepted")
 	}
 	if _, err := c.ReadInput(0, 1); err != nil {
@@ -243,5 +244,39 @@ func TestAWriterWritesItsRangeAndNothingElse(t *testing.T) {
 	}
 	if p.Holding(registers.HoldingOvenHeater) != 0 || p.Holding(registers.HoldingStepGrant) != 0 {
 		t.Fatal("a register outside the range changed")
+	}
+}
+
+// The panel of the saw has a range, and the plant refuses what is outside it.
+func TestAWriterOfThePanelIsToldWhenThePlantRefuses(t *testing.T) {
+	p := startPlant(t)
+	c, err := DialWriter(p.Addr(), time.Second, registers.HoldingPanelLength, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if err := c.WriteHolding(registers.HoldingPanelLength, []uint16{450, 8500}); err != nil {
+		t.Fatal(err)
+	}
+	if p.Holding(registers.HoldingPanelLength) != 450 || p.Holding(registers.HoldingCureRequired) != 8500 {
+		t.Fatal("the panel did not arrive")
+	}
+	for name, values := range map[string][]uint16{
+		"too short":       {registers.PanelLengthMin - 1, 8500},
+		"too long":        {registers.PanelLengthMax + 1, 8500},
+		"more than cured": {450, 10001},
+	} {
+		err := c.WriteHolding(registers.HoldingPanelLength, values)
+		if err == nil || !strings.Contains(err.Error(), "exception 3") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A refused write changes nothing, not even the half of it that was good.
+	if p.Holding(registers.HoldingPanelLength) != 450 || p.Holding(registers.HoldingCureRequired) != 8500 {
+		t.Fatal("a refused write changed the panel")
+	}
+	if err := c.WriteHolding(registers.HoldingFoam, []uint16{registers.FoamPir}); err != ErrWriteNotAllowed {
+		t.Fatalf("the foam, outside the range: %v", err)
 	}
 }

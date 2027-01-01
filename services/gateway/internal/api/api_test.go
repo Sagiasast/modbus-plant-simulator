@@ -625,3 +625,111 @@ func TestWithoutADashboardThereIsNoPage(t *testing.T) {
 		t.Errorf("/: status %d", response.StatusCode)
 	}
 }
+
+// ---- panel ----------------------------------------------------------------------------
+
+func serveWithPanel(t *testing.T, setter func(plant.PanelSpec) error) (*httptest.Server, *telemetry.Store) {
+	t.Helper()
+	store := telemetry.NewStore(100)
+	server := httptest.NewServer((&Server{Store: store, SetPanel: setter}).Handler())
+	t.Cleanup(server.Close)
+	return server, store
+}
+
+func TestPanelIsReadFromTheLatestSample(t *testing.T) {
+	server, store := serve(t, nil)
+	if code := get(t, server.URL+"/api/panel", nil); code != 404 {
+		t.Fatalf("before any sample: status %d", code)
+	}
+	store.Add(plant.Sample{SimTime: 1, PanelLength: 4.5, CureRequired: 0.85})
+	var got map[string]float64
+	if code := get(t, server.URL+"/api/panel", &got); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	want := map[string]float64{"length_m": 4.5, "cure_required": 0.85}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestPanelIsWrittenAsAWhole(t *testing.T) {
+	var written []plant.PanelSpec
+	server, _ := serveWithPanel(t, func(p plant.PanelSpec) error {
+		written = append(written, p)
+		return nil
+	})
+	var answer map[string]float64
+	code := put(t, server.URL+"/api/panel", `{"length_m":4.504,"cure_required":0.85}`, &answer)
+	if code != 200 || len(written) != 1 || written[0] != (plant.PanelSpec{Length: 4.504, CureRequired: 0.85}) {
+		t.Fatalf("status %d, written %+v", code, written)
+	}
+	// The answer is what the registers hold: centimetres.
+	if want := map[string]float64{"length_m": 4.5, "cure_required": 0.85}; !reflect.DeepEqual(answer, want) {
+		t.Fatalf("answer %v", answer)
+	}
+	// The ends of both ranges are in them.
+	for _, body := range []string{`{"length_m":2,"cure_required":0}`, `{"length_m":12,"cure_required":1}`} {
+		if code := put(t, server.URL+"/api/panel", body, nil); code != 200 {
+			t.Errorf("%q: status %d", body, code)
+		}
+	}
+	if len(written) != 3 {
+		t.Fatalf("written %+v", written)
+	}
+}
+
+func TestAPanelThatCannotBeCutIsRefusedBeforeThePlant(t *testing.T) {
+	calls := 0
+	server, _ := serveWithPanel(t, func(plant.PanelSpec) error { calls++; return nil })
+	for _, body := range []string{
+		`{"length_m":3}`,                        // cure missing
+		`{"cure_required":0.9}`,                 // length missing
+		`{"length_m":1.99,"cure_required":0.9}`, // too short
+		`{"length_m":12.01,"cure_required":0.9}`,
+		`{"length_m":-3,"cure_required":0.9}`,
+		`{"length_m":3,"cure_required":1.01}`,
+		`{"length_m":3,"cure_required":-0.1}`,
+		`{"length_m":3,"cure_required":90}`, // a fraction, not percent
+		`{"length_m":"long","cure_required":0.9}`,
+		`{"length_m":3,"cure_required":0.9,"foam":"pir"}`,
+		`{"length_m":null,"cure_required":0.9}`,
+		`{}`,
+		`not json`,
+		``,
+	} {
+		if code := put(t, server.URL+"/api/panel", body, nil); code != 400 {
+			t.Errorf("%q: status %d", body, code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d refused requests reached the plant", calls)
+	}
+}
+
+func TestPanelReportsAPlantThatDoesNotTakeIt(t *testing.T) {
+	server, _ := serveWithPanel(t, func(plant.PanelSpec) error { return io.ErrUnexpectedEOF })
+	body := `{"length_m":3,"cure_required":0.9}`
+	if code := put(t, server.URL+"/api/panel", body, nil); code != http.StatusBadGateway {
+		t.Fatalf("status %d", code)
+	}
+	readOnly, _ := serve(t, nil)
+	if code := put(t, readOnly.URL+"/api/panel", body, nil); code != 404 {
+		t.Fatalf("read-only gateway: status %d", code)
+	}
+}
+
+// A page goes through the panels of every sample. Before the first cut there
+// are none, and that is an empty list, not null.
+func TestASampleWithoutPanelsServesAnEmptyList(t *testing.T) {
+	server, store := serve(t, nil)
+	store.Add(plant.Sample{SimTime: 1})
+	response, err := http.Get(server.URL + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	text, _ := io.ReadAll(response.Body)
+	if !strings.Contains(string(text), `"panels":[]`) {
+		t.Fatalf("%s", text)
+	}
+}

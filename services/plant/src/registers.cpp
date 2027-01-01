@@ -5,8 +5,8 @@
 
 namespace panel::reg {
 
-const std::array<RegisterInfo, 11>& holding_map() noexcept {
-  static constexpr std::array<RegisterInfo, 11> map{{
+const std::array<RegisterInfo, 13>& holding_map() noexcept {
+  static constexpr std::array<RegisterInfo, 13> map{{
       {holding::kLineSpeed, 1, "line_speed", "mm/s",
        "Line speed command. The plant clamps it to its maximum."},
       {holding::kOvenHeater, 1, "oven_heater", "0.01 %", "Oven heater command, 0 to 10000."},
@@ -30,12 +30,18 @@ const std::array<RegisterInfo, 11>& holding_map() noexcept {
       {holding::kFoam, 1, "foam", "-",
        "Foam that is laid from now on. 1: PUR. 2: PIR. What is already in the press keeps its "
        "own. Reads 0 on a plant started without foam chemistry, which refuses 1 and 2."},
+      {holding::kPanelLength, 1, "panel_length", "cm",
+       "Length the saw cuts the panels to, 200 to 1200. The panel that is being cut keeps the "
+       "length it was begun with."},
+      {holding::kCureRequired, 1, "cure_required", "0.01 %",
+       "Cure a panel needs at its least cured point when it is cut, 0 to 10000. A panel below "
+       "it is counted as rejected."},
   }};
   return map;
 }
 
-const std::array<RegisterInfo, 22>& input_map() noexcept {
-  static constexpr std::array<RegisterInfo, 22> map{{
+const std::array<RegisterInfo, 32>& input_map() noexcept {
+  static constexpr std::array<RegisterInfo, 32> map{{
       {input::kMapVersion, 1, "map_version", "-", "Version of this register map."},
       {input::kStatus, 1, "status", "bits",
        "Bit 0: lockstep mode. Bit 1: communication timeout, heaters forced off."},
@@ -75,6 +81,31 @@ const std::array<RegisterInfo, 22>& input_map() noexcept {
       {input::kFoamPressExit, 1, "foam_press_exit", "-",
        "Foam of the panel at the press exit, same values. After a change it follows "
        "`foam_laydown` one pass through the press later."},
+      {input::kPanelsCut, 2, "panels_cut", "panels", "Panels the saw has cut since start."},
+      {input::kPanelsRejected, 2, "panels_rejected", "panels",
+       "Panels among them that were cut below `cure_required`."},
+      {input::kStrandPastSaw, 1, "strand_past_saw", "cm",
+       "Strand that has passed the saw since its last cut. The saw stands 1.5 m behind the "
+       "press exit."},
+      {input::kPanelLength, kPanelsKept, "panel_length[0..3]", "cm",
+       "Length of the last four panels cut, the last one first. 0: no panel yet."},
+      {input::kPanelCure, kPanelsKept, "panel_cure[0..3]", "0.01 %",
+       "Gelling conversion of the same panels at their least cured point, as it passed the "
+       "saw. Simulator only."},
+      {input::kPanelStatus, kPanelsKept, "panel_status[0..3]", "-",
+       "What became of the same panels. 0: no panel yet. 1: good. 2: rejected."},
+      {input::kProfileFace, kProfilePoints, "profile_face[0..22]", "0.01 K",
+       "Bottom sheet or facing along the line: a point every 2 m, the first at the oven "
+       "entry, the last 44 m behind it."},
+      {input::kProfileCore, kProfilePoints, "profile_core[0..22]", "0.01 K",
+       "Foam mid-plane at the same places. Before the foam lay-down it is the bottom sheet. "
+       "Simulator only."},
+      {input::kProfileCure, kProfilePoints, "profile_cure[0..22]", "0.01 %",
+       "Gelling conversion at the least cured point through the thickness, at the same "
+       "places. Simulator only."},
+      {input::kFoamFront, 1, "foam_front", "cm",
+       "Where on the line the foam changes from `foam_laydown` to the one before it, from the "
+       "oven entry. 0: all the foam on the line is the same."},
   }};
   return map;
 }
@@ -149,7 +180,9 @@ void print_markdown(std::ostream& out) {
          "  the controller runs. Writing them is not a sign of life.\n"
          "- Register 14 is the foam. Together with the setpoints it is the recipe of the line,\n"
          "  what its operator chooses. The plant acts on it itself: it is its foam head that\n"
-         "  lays the foam. Writing it is not a sign of life either.\n\n";
+         "  lays the foam. Writing it is not a sign of life either.\n"
+         "- Registers 15 and 16 are the panel: what the saw behind the press cuts and what\n"
+         "  it takes for good. The plant acts on them itself too.\n\n";
   print_table(out, holding_map());
   out << "\n## Input registers: measurements\n\n"
          "Read with function code 04. One read returns values from the same simulation step.\n\n";
@@ -220,7 +253,30 @@ void print_go(std::ostream& out) {
          "const FoamNone = "
       << kFoamNone << "\n\n// FoamPur is the foam code of the PUR formulation.\nconst FoamPur = "
       << kFoamPur << "\n\n// FoamPir is the foam code of the PIR formulation.\nconst FoamPir = "
-      << kFoamPir << "\n";
+      << kFoamPir
+      << "\n\n"
+         "// PanelsKept is the number of cut panels the plant remembers, the last one first.\n"
+         "const PanelsKept = "
+      << kPanelsKept
+      << "\n\n"
+         "// ProfilePoints is the number of places along the line the profiles are taken at.\n"
+         "const ProfilePoints = "
+      << kProfilePoints << "\n\n";
+  print_go_scale(out, "ProfileSpacing", kProfileSpacing,
+                 "metres between two places of a profile, the first at the oven entry");
+  out << "// PanelNone is the status of a place for a panel that has not been cut yet.\n"
+         "const PanelNone = "
+      << kPanelNone << "\n\n// PanelGood is the status of a panel that passed.\nconst PanelGood = "
+      << kPanelGood
+      << "\n\n// PanelRejected is the status of a panel cut below the required cure.\n"
+         "const PanelRejected = "
+      << kPanelRejected
+      << "\n\n// PanelLengthMin is the shortest panel the saw cuts, in cm.\n"
+         "const PanelLengthMin = "
+      << kPanelLengthMin
+      << "\n\n// PanelLengthMax is the longest panel the saw cuts, in cm.\n"
+         "const PanelLengthMax = "
+      << kPanelLengthMax << "\n";
 }
 
 }  // namespace panel::reg
