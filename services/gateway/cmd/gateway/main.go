@@ -5,8 +5,8 @@
 // as REST and WebSocket to the dashboard and the test scenarios. It can serve
 // the dashboard's files too, so that one address is the whole system. The only
 // thing it writes to the plant is the recipe of the line: the setpoints, which
-// the plant keeps for the controller, and the foam. It never writes a command
-// and never grants a step. To
+// the plant keeps for the controller, the foam, and the panel its saw cuts.
+// It never writes a command and never grants a step. To
 // inject a fault it runs a proxy that the controller connects through, and
 // breaks that link on request.
 package main
@@ -94,6 +94,17 @@ func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath, webDir strin
 		}
 		defer client.Close()
 		return client.WriteHolding(registers.HoldingFoam, []uint16{value})
+	}
+	// And for the panel the saw cuts: its two registers, in one write.
+	server.SetPanel = func(spec plant.PanelSpec) error {
+		values := spec.Registers()
+		client, err := modbus.DialWriter(plantAddr, 2*time.Second,
+			registers.HoldingPanelLength, uint16(len(values)))
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return client.WriteHolding(registers.HoldingPanelLength, values)
 	}
 
 	var recorder *telemetry.Recorder

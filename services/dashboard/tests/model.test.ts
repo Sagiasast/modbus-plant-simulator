@@ -3,26 +3,47 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
+  COAST_S,
+  CUT_M,
+  CURE_COLORS,
+  END_M,
   EXIT_M,
+  HEAT_COLORS,
   History,
   LAYDOWN_M,
   OVEN,
   type Point,
+  SAW_M,
   type Sample,
   clock,
+  cureColor,
   extent,
+  foamAt,
+  foamBefore,
   foamNote,
+  foamRise,
+  follow,
+  heatColor,
+  heating,
+  linkNotice,
+  observedPace,
+  pace,
+  panelText,
   parseFault,
   parseSample,
-  heating,
   parseState,
   pressTime,
+  productAt,
+  ramp,
+  readPanel,
   readRecipe,
   recipeText,
   sameRecipe,
+  table,
   thin,
   ticks,
   timeTicks,
+  travelled,
 } from "../src/model.js";
 
 // A sample as the gateway really sends it. A test of the gateway checks that
@@ -341,4 +362,223 @@ test("a change of foam is told while the press holds both", () => {
 test("a plant without foam chemistry is told as that", () => {
   const inert = at(1, { foam_selected: "none", foam_laydown: "none", foam_press_exit: "none" });
   assert.equal(foamNote(inert), "This plant runs without foam chemistry.");
+});
+
+// ---- the line in motion ---------------------------------------------------
+
+const running = (change: Partial<Sample> = {}): Sample => {
+  const sample = at(1, { produced_m: 50, line_speed_m_s: 0.1, lockstep: false, ...change });
+  return { ...sample, commands: { ...sample.commands, time_scale: 10, ...change.commands } };
+};
+
+test("between two samples the line goes on at its speed and its pace", () => {
+  // 6 m/min at 10 × real time is 1 m in a second of the clock.
+  assert.equal(travelled(running(), 0), 50);
+  assert.ok(Math.abs(travelled(running(), 0.5) - 50.5) < 1e-9);
+  assert.equal(travelled(running({ line_speed_m_s: 0 }), 0.5), 50);
+});
+
+test("a line that is not heard from comes to rest", () => {
+  assert.equal(travelled(running(), 60), travelled(running(), COAST_S));
+  assert.equal(travelled(running(), -1), 50);
+  assert.ok(Math.abs(pace(running(), 0.1) - 1) < 1e-9);
+  assert.equal(pace(running(), COAST_S + 0.1), 0);
+});
+
+test("a line without a pace of its own moves as its samples show", () => {
+  const stepped = running({ lockstep: true });
+  assert.equal(pace(stepped, 0.5), 0);
+  assert.equal(travelled(stepped, 0.5), 50);
+  assert.equal(pace(stepped, 0.5, 2), 2);
+  assert.equal(travelled(stepped, 0.5, 2), 51);
+  const flatOut = running();
+  flatOut.commands.time_scale = 0;
+  assert.equal(pace(flatOut, 0.5, 3), 3);
+  // A line with a pace does not need what was observed.
+  assert.ok(Math.abs(pace(running(), 0.5, 3) - 1) < 1e-9);
+});
+
+test("the observed pace is evened out over the samples", () => {
+  let observed = 0;
+  for (let k = 0; k < 30; k++) {
+    observed = observedPace(observed, 0.4, 0.2);
+  }
+  assert.ok(Math.abs(observed - 2) < 1e-3);
+  assert.ok(observedPace(0, 0.4, 0.2) < 2);
+  // No time between two samples, or a plant that started again: no news.
+  assert.equal(observedPace(1.5, 0.4, 0), 1.5);
+  assert.equal(observedPace(1.5, -80, 0.2), 1.5);
+});
+
+test("a running line is drawn at its speed, leaning towards where it is", () => {
+  // On the spot: exactly the speed of the line.
+  assert.ok(Math.abs(follow(10, 10, 1, 0.016) - 10.016) < 1e-9);
+  // Behind: a little faster. Ahead: slower, and never backwards.
+  const behind = follow(10, 10.1, 1, 0.016) - 10;
+  assert.ok(behind > 0.016 && behind <= 0.024 + 1e-9);
+  const ahead = follow(10, 9.9, 1, 0.016) - 10;
+  assert.ok(ahead > 0 && ahead < 0.016);
+  assert.ok(Math.abs(follow(10, 8, 1, 0.016) - 10.008) < 1e-9);
+  assert.ok(Math.abs(follow(10, 12, 1, 0.016) - 10.024) < 1e-9);
+});
+
+test("a standing line is moved to where it is, and another run is taken at once", () => {
+  const next = follow(10, 10.2, 0, 0.016);
+  assert.ok(next > 10 && next < 10.2);
+  assert.equal(follow(10, 10.2, 0, 0), 10);
+  assert.ok(Math.abs(follow(10, 10.2, 0, 5) - 10.2) < 1e-6);
+  assert.equal(follow(NaN, 7, 1, 0.016), 7);
+  assert.equal(follow(400, 0.5, 1, 0.016), 0.5);
+});
+
+// ---- the saw and the table --------------------------------------------------
+
+const good = { length_m: 3, cure_min: 0.97, rejected: false };
+const bad = { length_m: 3, cure_min: 0.81, rejected: true };
+const sawn = (past: number, panels = [good, bad, good]): Sample =>
+  running({ strand_past_saw_m: past, panels });
+
+test("the blade is in the strand for the first metre after the plant counts a cut", () => {
+  assert.deepEqual(table(sawn(0), 0).saw, { offset_m: 0, cutting: true });
+  assert.deepEqual(table(sawn(0.5), 0).saw, { offset_m: 0.5, cutting: true });
+  assert.deepEqual(table(sawn(CUT_M + 0.25), 0).saw, { offset_m: CUT_M - 0.25, cutting: false });
+  assert.deepEqual(table(sawn(2.9), 0).saw, { offset_m: 0, cutting: false });
+  // Before the first cut of a run there is nothing to cut off.
+  assert.equal(table(sawn(0.5, []), 0).saw.cutting, false);
+});
+
+test("a panel comes free when the blade is through, and leaves the strand behind", () => {
+  // Still being cut: the newest panel is the end of the strand.
+  const cutting = table(sawn(0.5), 0);
+  assert.equal(cutting.strand_end_m, SAW_M + 0.5 + 3);
+  assert.deepEqual(
+    cutting.panels.map((p) => p.rejected),
+    [true], // the third has left the table
+  );
+  // Through: it begins where the strand ends.
+  const through = table(sawn(CUT_M), 0);
+  assert.equal(through.strand_end_m, SAW_M + CUT_M);
+  assert.equal(through.panels[0]?.rear_m, SAW_M + CUT_M);
+  assert.equal(through.panels[0]?.cure_min, 0.97);
+  // Later there is a gap, and no panel lies on the one before it.
+  const later = table(sawn(2), 0);
+  assert.ok((later.panels[0]?.rear_m as number) > later.strand_end_m);
+  later.panels.forEach((panel, k) => {
+    assert.ok(panel.rear_m >= SAW_M && panel.rear_m < END_M);
+    const before = later.panels[k - 1];
+    assert.ok(before === undefined || before.rear_m + before.length_m < panel.rear_m);
+  });
+});
+
+test("a panel keeps the place on the sheet where it was cut", () => {
+  const first = table(sawn(1.5), 0).panels[0];
+  const second = table(sawn(1.5), 1).panels[0];
+  // 50 m produced, 1.5 m of it since the cut; a metre later it is the same cut.
+  assert.equal(first?.cut_at_m, 48.5);
+  assert.equal(second?.cut_at_m, 48.5);
+});
+
+test("a drawing that lags the sample has not made the last cut yet", () => {
+  // The sample says 5 cm past a cut, the drawing is 20 cm behind it.
+  const lagging = table(sawn(0.05), -0.2);
+  assert.ok(Math.abs(lagging.strand_end_m - (SAW_M + 2.85)) < 1e-9);
+  assert.equal(lagging.saw.cutting, false);
+  // The panel before that one is the newest that is free, and it is the bad one.
+  assert.equal(lagging.panels[0]?.rejected, true);
+  // With no panel cut yet there is nothing to go back to.
+  assert.equal(table(sawn(0.05, []), -0.2).strand_end_m, SAW_M);
+});
+
+test("a panel that has left the table is not drawn", () => {
+  const long = { length_m: 12, cure_min: 1, rejected: false };
+  const rears = table(sawn(5, [long, long]), 0).panels.map((p) => p.rear_m);
+  assert.equal(rears.length, 1);
+  assert.ok((rears[0] as number) < END_M);
+});
+
+// ---- the product along the line ---------------------------------------------
+
+test("the product at a place lies between the two places of the profile next to it", () => {
+  const profile = { spacing_m: 2, face_c: [20, 40, 60], core_c: [20, 40, 160], cure_min: [0, 0, 1] };
+  assert.deepEqual(productAt(profile, 0), { face_c: 20, core_c: 20, cure_min: 0 });
+  assert.deepEqual(productAt(profile, 3), { face_c: 50, core_c: 100, cure_min: 0.5 });
+  assert.deepEqual(productAt(profile, 4), { face_c: 60, core_c: 160, cure_min: 1 });
+  // Outside the profile it is its ends.
+  assert.equal(productAt(profile, -5).face_c, 20);
+  assert.equal(productAt(profile, 99).core_c, 160);
+});
+
+test("the profile of the fixture covers the line the page draws", () => {
+  const { profile } = parseSample(fixture);
+  assert.ok((profile.face_c.length - 1) * profile.spacing_m >= END_M);
+  assert.equal(profile.core_c.length, profile.face_c.length);
+  assert.equal(profile.cure_min.length, profile.face_c.length);
+  const broken = (change: object): unknown => ({ ...(fixture as object), ...change });
+  assert.throws(() => parseSample(broken({ profile: { ...profile, core_c: [1, 2] } })), /profile is not three lists/);
+  assert.throws(() => parseSample(broken({ panels: null })), /panels is not a list/);
+  assert.throws(() => parseSample(broken({ panels: [{ length_m: 3 }] })), /cure_min is not a number/);
+});
+
+test("a colour scale runs from its first colour to its last", () => {
+  assert.equal(ramp(["#000000", "#ffffff"], 0), "#000000");
+  assert.equal(ramp(["#000000", "#ffffff"], 0.5), "#808080");
+  assert.equal(ramp(["#000000", "#ffffff"], 1), "#ffffff");
+  assert.equal(ramp(["#000000", "#ffffff"], 7), "#ffffff");
+  assert.equal(ramp(["#000000", "#ffffff"], NaN), "#000000");
+  assert.equal(heatColor(20), HEAT_COLORS[0]);
+  assert.equal(heatColor(180), HEAT_COLORS[HEAT_COLORS.length - 1]);
+  assert.equal(heatColor(100), HEAT_COLORS[2]);
+  assert.equal(cureColor(0), CURE_COLORS[0]);
+  assert.equal(cureColor(1), CURE_COLORS[2]);
+});
+
+test("behind a change of foam the product is made of the other one", () => {
+  assert.equal(foamBefore("pir"), "pur");
+  assert.equal(foamBefore("pur"), "pir");
+  assert.equal(foamBefore("none"), "none");
+  const changing = at(1, { foam_laydown: "pir", foam_front_m: 20 });
+  assert.equal(foamAt(changing, 12), "pir");
+  assert.equal(foamAt(changing, 28), "pur");
+  assert.equal(foamAt(at(1, { foam_laydown: "pir", foam_front_m: 0 }), 28), "pir");
+});
+
+test("the foam has risen half a minute behind the foam head", () => {
+  assert.equal(foamRise(0.1), 3);
+  assert.equal(foamRise(0.15), 4.5);
+  // A standing or crawling line still shows a wedge, a racing one not all wedge.
+  assert.equal(foamRise(0), 1);
+  assert.equal(foamRise(1), 6);
+  assert.ok(LAYDOWN_M + foamRise(1) < EXIT_M);
+});
+
+// ---- the link, on the drawing -----------------------------------------------
+
+test("what is wrong with the link is told on the line", () => {
+  const fine = at(1);
+  const normal = { mode: "none", delay_ms: 0, connections: 1 } as const;
+  assert.equal(linkNotice(fine, normal), null);
+  assert.equal(linkNotice(fine, null), null);
+  assert.deepEqual(linkNotice(fine, { ...normal, mode: "delay", delay_ms: 500 }), {
+    kind: "warning",
+    text: "Controller link delayed by 500 ms",
+  });
+  const cut = linkNotice(fine, { ...normal, mode: "cut" });
+  assert.equal(cut?.kind, "critical");
+  assert.match(cut?.text ?? "", /^Controller link cut/);
+  // Once the plant has acted, that is what counts.
+  const forced = linkNotice(at(1, { comm_timeout: true }), { ...normal, mode: "cut" });
+  assert.match(forced?.text ?? "", /^Heaters forced off: no command for \d+ s$/);
+});
+
+// ---- the panel form ---------------------------------------------------------
+
+test("the panel is shown in metres and percent and read back", () => {
+  assert.deepEqual(panelText({ length_m: 3, cure_required: 0.9 }), { length: "3", cure: "90" });
+  assert.deepEqual(readPanel({ length: "2,5", cure: "92.5" }), {
+    ok: true,
+    panel: { length_m: 2.5, cure_required: 0.925 },
+  });
+  assert.deepEqual(readPanel({ length: "1.9", cure: "90" }), { ok: false, error: "Panel length must be 2 to 12 m" });
+  assert.deepEqual(readPanel({ length: "3", cure: "101" }), { ok: false, error: "Cure required must be 0 to 100 %" });
+  assert.deepEqual(readPanel({ length: "", cure: "90" }), { ok: false, error: "Panel length needs a number" });
 });

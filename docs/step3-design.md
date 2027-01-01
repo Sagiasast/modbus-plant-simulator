@@ -55,6 +55,23 @@ foams. Like a setpoint, a foam write is no sign of life. The controller does
 not read the foam yet: the setpoints stay as they are across a change, and
 choosing them to suit the foam is part of the cure-target step.
 
+**The panel is the third part.** Holding registers 15 and 16, new in register
+map version 4: the length the saw cuts the panels to, in cm, and the cure a
+panel needs at its least cured point. The plant acts on them itself, like the
+foam: the saw is part of the plant. It starts with 3 m and 90 %, and refuses
+a length outside 2 to 12 m and a cure above 100 % with exception 03. A new
+length is cut from the next panel on, so a panel is never shorter or longer
+than somebody asked for. Writing them is no sign of life.
+
+The same version adds what the saw and the line have to show, input registers
+29 to 115: the panels cut and rejected, the strand past the saw, the last
+four panels with length, cure and status, three profiles of 23 points along
+the line (sheet or facing, foam mid-plane, least cure), and the place of the
+front between two foams. All 116 input registers still fit one read, so a
+sample is still from one simulation step. `produced_length` now grows with
+every step, to the centimetre, and not by one cross-section of 0.5 m at a
+time.
+
 - The controller reads them before every cycle. New ones take effect with the
   next cycle and the integrators keep their state, so a loop that is holding
   its temperature is not disturbed by a change somewhere else.
@@ -163,6 +180,20 @@ else. It is kept apart from the setpoints so that `PUT /api/setpoints` means
 what it meant before, and because the two are taken up by different parts of
 the line: the setpoints by the controller, the foam by the plant.
 
+**So has the panel.** `PUT /api/panel` needs both the length and the required
+cure, checks them against the range the plant takes, and writes registers 15
+and 16 in one request through a client that can write those two and nothing
+else. The answer is what the registers now hold. `GET /api/panel` serves them
+from the last sample.
+
+**A sample says what became of the product.** Besides the counts it carries
+`panels`, the panels the plant remembers, newest first, and only those that
+exist: an empty list before the first cut, never `null`. A panel status the
+gateway has no name for fails the whole sample, like an unknown foam: it is
+not passed on as good or bad. `profile` has a fixed 23 points with their
+spacing, so a reader needs no geometry of its own to place them. The CSV
+record gets the counts and the panel length, not the profiles.
+
 **Faults are injected on the controller's own connection.** The controller is
 pointed at the proxy instead of the plant. "cut" closes the forwarded
 connections and answers no new one; "delay" holds every request back. The
@@ -207,6 +238,9 @@ tools still carry their own copy of the addresses.
   `GET /api/history` to fill the charts after a reconnect.
 - `PUT /api/setpoints` to change the recipe. Every sample carries the
   setpoints the plant holds, `null` until somebody has set them.
+- `PUT /api/foam` and `PUT /api/panel` for the rest of the recipe. Every
+  sample carries the panels the saw has cut, the profile along the line and
+  the front of a new foam.
 - The field names of a sample are tested and are the interface.
 - `sample` is `null` and `plant.connected` is false until the plant was read.
 - `tests/sil/harness.py` starts a plant, a gateway and a controller in a few

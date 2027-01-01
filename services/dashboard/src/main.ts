@@ -6,23 +6,30 @@
 // state of its own that the line does not have: after a reload it shows the
 // same.
 
-import { ApiError, getFault, getHistory, getState, putFault, putFoam, putSetpoints, stream } from "./api.js";
+import { ApiError, getFault, getHistory, getState, putFault, putFoam, putPanel, putSetpoints, stream } from "./api.js";
 import { LineChart, type Series } from "./chart.js";
 import { LineView } from "./line-view.js";
 import {
+  CURE_COLORS,
   type FaultMode,
   type FaultStatus,
   type Foam,
+  HEAT_COLORS,
+  HEAT_RANGE_C,
   History,
   OVEN,
   PRESS_ZONES,
+  type PanelText,
   type RecipeText,
   type Sample,
+  type Tint,
   clock,
   foamNote,
   heating,
   metresPerMinute,
+  panelText,
   pressTime,
+  readPanel,
   readRecipe,
   recipeText,
   sameRecipe,
@@ -136,6 +143,46 @@ const zoneColor = (zone: number): string => `--series-${zone + 2}`;
 
 const lineView = new LineView(el("line-view"));
 
+// What the panel in the drawing is coloured by, and what the colours mean.
+let tint: Tint = "foam";
+const tintButtons = Array.from(el("tint").querySelectorAll<HTMLButtonElement>("button"));
+
+function drawTint(): void {
+  for (const button of tintButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset["tint"] === tint));
+  }
+  const legend = el("tint-legend");
+  legend.replaceChildren();
+  const scale = (colors: string[], from: string, to: string): void => {
+    const bar = make("span", "bar");
+    bar.style.background = `linear-gradient(to right, ${colors.join(", ")})`;
+    legend.append(make("span", "", from), bar, make("span", "", to));
+  };
+  if (tint === "temperature") {
+    scale(HEAT_COLORS, `${HEAT_RANGE_C[0]} °C`, `${HEAT_RANGE_C[1]} °C, foam at its core, steel at its face`);
+  } else if (tint === "cure") {
+    scale(CURE_COLORS, "liquid", "cured, at the weakest point");
+  } else {
+    for (const [name, color] of [
+      ["PUR", "var(--foam)"],
+      ["PIR", "var(--foam-pir)"],
+    ] as const) {
+      const swatch = make("span", "swatch");
+      swatch.style.background = color;
+      legend.append(swatch, make("span", "", name));
+    }
+  }
+}
+
+for (const button of tintButtons) {
+  button.addEventListener("click", () => {
+    tint = button.dataset["tint"] as Tint;
+    lineView.setTint(tint);
+    drawTint();
+  });
+}
+drawTint();
+
 function drawTiles(sample: Sample): void {
   el("line-time").textContent = clock(sample.sim_time_s);
   el("pace").textContent = pace(sample);
@@ -156,7 +203,10 @@ function drawTiles(sample: Sample): void {
   el("power-sub").textContent = `oven ${sample.oven_power_kw.toFixed(1)} · press ${pressPower.toFixed(1)} kW`;
 
   el("produced").textContent = sample.produced_m.toFixed(1);
-  el("produced-sub").textContent = "since the plant was started";
+  el("produced-sub").textContent =
+    `${sample.panels_cut} ${sample.panels_cut === 1 ? "panel" : "panels"} cut` +
+    (sample.panels_rejected > 0 ? `, ${sample.panels_rejected} rejected` : "") +
+    " since the plant was started";
 }
 
 // ---- the charts -----------------------------------------------------------
@@ -361,6 +411,73 @@ recipeForm.addEventListener("submit", (event) => {
     });
 });
 
+// ---- the panel ------------------------------------------------------------
+
+const panelForm = el<HTMLFormElement>("panel");
+const panelMessage = el("panel-message");
+const panelInputs = { length: el<HTMLInputElement>("panel-length"), cure: el<HTMLInputElement>("panel-cure") };
+/** What the saw works to, as the form would show it. */
+let panelInUse: PanelText | null = null;
+let panelEditing = false;
+
+const panelTyped = (): PanelText => ({ length: panelInputs.length.value, cure: panelInputs.cure.value });
+const samePanel = (a: PanelText, b: PanelText): boolean => a.length === b.length && a.cure === b.cure;
+
+function fillPanel(values: PanelText): void {
+  panelInputs.length.value = values.length;
+  panelInputs.cure.value = values.cure;
+}
+
+function drawPanel(sample: Sample): void {
+  const now = panelText({ length_m: sample.panel_length_m, cure_required: sample.cure_required });
+  const changed = panelInUse === null || !samePanel(now, panelInUse);
+  panelInUse = now;
+  if (!panelEditing) {
+    if (changed) {
+      fillPanel(now);
+    }
+  } else if (changed) {
+    say(panelMessage, "The panel in use has changed while you were editing. Reset shows it.");
+  }
+}
+
+panelForm.addEventListener("input", () => {
+  panelEditing = panelInUse === null || !samePanel(panelTyped(), panelInUse);
+  say(panelMessage, panelEditing ? "Not applied yet." : "");
+});
+
+el("panel-reset").addEventListener("click", () => {
+  panelEditing = false;
+  if (panelInUse !== null) {
+    fillPanel(panelInUse);
+  }
+  say(panelMessage, "");
+});
+
+panelForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const result = readPanel(panelTyped());
+  if (!result.ok) {
+    say(panelMessage, result.error, "error");
+    return;
+  }
+  const apply = el<HTMLButtonElement>("panel-apply");
+  apply.disabled = true;
+  putPanel(result.panel)
+    .then((stored) => {
+      panelInUse = panelText(stored);
+      panelEditing = false;
+      fillPanel(panelInUse);
+      say(panelMessage, "Applied. The panel that is being cut keeps its length.", "done");
+    })
+    .catch((error: unknown) => {
+      say(panelMessage, `Not applied: ${error instanceof Error ? error.message : String(error)}`, "error");
+    })
+    .finally(() => {
+      apply.disabled = false;
+    });
+});
+
 // ---- the fault ------------------------------------------------------------
 
 const faultForm = el<HTMLFormElement>("fault");
@@ -420,8 +537,9 @@ function draw(): void {
   drawFault();
   if (sample !== undefined) {
     drawTiles(sample);
-    lineView.update(sample);
+    lineView.update(sample, fault);
     drawRecipe(sample);
+    drawPanel(sample);
   }
   drawCharts();
 }

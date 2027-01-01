@@ -138,11 +138,25 @@ HTML.
   send its geometry, so the page holds 6 m of oven, 2 m to the foam and three
   zones of 8 m as constants. A plant started with other lengths would still
   be drawn like this.
-- **The drawing needs 1040 pixels.** On a narrower window it scrolls
+- **The drawing needs 1100 pixels.** On a narrower window it scrolls
   sideways inside its card.
-- **A change of foam is not drawn as a front.** The plant reports the foam at
-  the foam head and at the press exit, not where the boundary between them
-  is, so the drawing names both ends and leaves the foam one colour.
+- **The drawing guesses between two samples.** Samples come five times a
+  second; in between the drawing runs at the reported line speed and leans
+  towards the reported length, so it is never more than a few centimetres
+  off and never steps back. In lockstep and at full speed the plant has no
+  pace, and the drawing takes the one the samples show.
+- **Three things in the drawing are not in the plant.** The foam rising
+  behind the foam head is drawn over half a minute of travel; the plant's
+  foam fills the gap at once. The blade takes a metre of travel to go
+  through the strand; the plant counts the panel when it starts. And the
+  table takes a cut panel away a little faster than the strand follows, to
+  show a gap; in the plant the panel goes on at line speed.
+- **The colours along the line are coarse.** The profile has a point every
+  2 m and the drawing fades between them. A front of foam is sharp, because
+  the plant reports where it is.
+- **One front of foam.** After two changes in one pass the plant reports the
+  one laid last, and the drawing shows the foam before it as the other of
+  the two.
 - **Cure means less for PIR.** The cure figure is the share of the polyol
   that has reacted. PIR has isocyanate in excess, so that share is nearly
   complete early, and the trimerisation that gives PIR its properties is not

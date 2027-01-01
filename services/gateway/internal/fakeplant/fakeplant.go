@@ -1,5 +1,7 @@
 // Package fakeplant is a small Modbus TCP server for the tests of the
 // gateway: two register tables and the function codes 03, 04, 06 and 16.
+// Like the plant it starts with a panel for its saw and refuses one that is
+// out of range.
 // It is written from the specification and shares no code with the client.
 package fakeplant
 
@@ -22,6 +24,7 @@ type Plant struct {
 	requests int
 	writes   int
 	conns    map[net.Conn]struct{}
+	closed   bool
 	wg       sync.WaitGroup
 }
 
@@ -37,6 +40,8 @@ func Start(addr string) (*Plant, error) {
 	p := &Plant{listener: listener, conns: map[net.Conn]struct{}{}}
 	p.input[registers.InputMapVersion] = registers.MapVersion
 	p.holding[registers.HoldingTimeScale] = 100
+	p.holding[registers.HoldingPanelLength] = 300   // 3 m
+	p.holding[registers.HoldingCureRequired] = 9000 // 90 %
 	p.wg.Add(1)
 	go p.accept()
 	return p, nil
@@ -49,6 +54,7 @@ func (p *Plant) Addr() string { return p.listener.Addr().String() }
 func (p *Plant) Close() {
 	p.listener.Close()
 	p.mu.Lock()
+	p.closed = true
 	for conn := range p.conns {
 		conn.Close()
 	}
@@ -101,9 +107,14 @@ func (p *Plant) accept() {
 			return
 		}
 		p.mu.Lock()
+		if p.closed { // accepted while Close was dropping the others
+			p.mu.Unlock()
+			conn.Close()
+			continue
+		}
 		p.conns[conn] = struct{}{}
-		p.mu.Unlock()
 		p.wg.Add(1)
+		p.mu.Unlock()
 		go p.serve(conn)
 	}
 }
@@ -133,6 +144,18 @@ func (p *Plant) serve(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// valid says whether a holding register may take a value. Only the panel
+// has a range here: it is what the gateway writes and the plant may refuse.
+func valid(address int, value uint16) bool {
+	switch address {
+	case registers.HoldingPanelLength:
+		return value >= registers.PanelLengthMin && value <= registers.PanelLengthMax
+	case registers.HoldingCureRequired:
+		return value <= registers.FractionScale
+	}
+	return true
 }
 
 func (p *Plant) respond(request []byte) []byte {
@@ -171,12 +194,20 @@ func (p *Plant) respond(request []byte) []byte {
 		if address >= len(p.holding) {
 			return refuse(2)
 		}
+		if !valid(address, uint16(count)) {
+			return refuse(3)
+		}
 		p.holding[address] = uint16(count) // the value sits where the count would
 		p.writes++
 		out = append(out, request[8:12]...)
 	case 0x10:
 		if count < 1 || address+count > len(p.holding) || len(request) != 13+2*count {
 			return refuse(2)
+		}
+		for i := 0; i < count; i++ { // all of it or nothing
+			if !valid(address+i, binary.BigEndian.Uint16(request[13+2*i:])) {
+				return refuse(3)
+			}
 		}
 		for i := 0; i < count; i++ {
 			p.holding[address+i] = binary.BigEndian.Uint16(request[13+2*i:])

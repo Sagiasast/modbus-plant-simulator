@@ -26,7 +26,8 @@ const csvHeader = "wall_time,sim_time_s,step_count,lockstep,comm_timeout," +
 	"line_speed_m_s,produced_m," +
 	"cmd_line_speed_m_s,cmd_oven_heater,cmd_press0_heater,cmd_press1_heater,cmd_press2_heater," +
 	"sp_line_speed_m_s,sp_oven_c,sp_belt0_c,sp_belt1_c,sp_belt2_c," +
-	"foam_laydown,foam_press_exit\n"
+	"foam_laydown,foam_press_exit," +
+	"panels_cut,panels_rejected,panel_length_m\n"
 
 func flag(b bool) int {
 	if b {
@@ -51,7 +52,7 @@ func (r *Recorder) Write(s plant.Sample) error {
 		r.header = true
 	}
 	fmt.Fprintf(r.w, "%s,%.1f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.4f,%.4f,"+
-		"%.2f,%.2f,%.2f,%.2f,%.3f,%.2f,%.3f,%.4f,%.4f,%.4f,%.4f,%s,%s,%s\n",
+		"%.2f,%.2f,%.2f,%.2f,%.3f,%.2f,%.3f,%.4f,%.4f,%.4f,%.4f,%s,%s,%s,%d,%d,%.2f\n",
 		s.WallTime.UTC().Format(time.RFC3339Nano), s.SimTime, s.StepCount, flag(s.Lockstep), flag(s.CommTimeout),
 		s.Oven, s.Belt[0], s.Belt[1], s.Belt[2], s.SheetOvenExit, s.SheetLaydown,
 		s.FaceBottom, s.FaceTop, s.Core, s.CureMin, s.CureCore,
@@ -59,6 +60,7 @@ func (r *Recorder) Write(s plant.Sample) error {
 		s.LineSpeed, s.Produced,
 		s.Commands.LineSpeed, s.Commands.OvenHeater,
 		s.Commands.PressHeater[0], s.Commands.PressHeater[1], s.Commands.PressHeater[2],
-		setpointFields(s.Setpoints), s.FoamLaydown, s.FoamPressExit)
+		setpointFields(s.Setpoints), s.FoamLaydown, s.FoamPressExit,
+		s.PanelsCut, s.PanelsRejected, s.PanelLength)
 	return r.w.Flush()
 }

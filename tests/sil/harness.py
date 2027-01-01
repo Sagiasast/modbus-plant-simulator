@@ -83,6 +83,10 @@ class Plant:
         """Input registers as engineering values, see modbus_probe.decode."""
         return modbus_probe.decode(self.raw())
 
+    def holding(self, name: str) -> int:
+        """One holding register by its name, as the plant holds it."""
+        return self.client.read_holding(HOLDING[name], 1)[0]
+
     def commands(self) -> list[int]:
         """Holding registers 0 to 4: line speed and the four heater commands."""
         return self.client.read_holding(0, 5)
@@ -175,6 +179,11 @@ class Gateway:
     def set_foam(self, foam: str) -> dict:
         """Choose the foam the plant lays from now on: "pur" or "pir"."""
         return self.put("/api/foam", {"foam": foam})
+
+    def set_panel(self, length: float, cure_required: float) -> dict:
+        """What the saw cuts from the next panel on: metres, and the cure a
+        panel needs as a fraction."""
+        return self.put("/api/panel", {"length_m": length, "cure_required": cure_required})
 
 
 def eventually(condition, what: str, timeout: float = 30.0):

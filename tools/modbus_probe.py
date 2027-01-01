@@ -4,6 +4,7 @@
     python3 tools/modbus_probe.py status
     python3 tools/modbus_probe.py write line_speed 100
     python3 tools/modbus_probe.py write press_heater 5000 10000 10000
+    python3 tools/modbus_probe.py write panel_length 450   # the saw cuts 4.5 m from the next panel on
     python3 tools/modbus_probe.py lockstep 600        # run 600 steps and wait for them
 
 Register names, addresses and units follow docs/register-map.md. Values are
@@ -27,10 +28,16 @@ HOLDING = {
     "setpoint_oven": 10,
     "setpoint_belt": 11,  # three registers
     "foam": 14,  # 1: PUR, 2: PIR
+    "panel_length": 15,  # cm, 200 to 1200
+    "cure_required": 16,  # 0.01 %
 }
-HOLDING_COUNT = 15
-INPUT_COUNT = 29
+HOLDING_COUNT = 17
+INPUT_COUNT = 116
 FOAM = {0: "none", 1: "pur", 2: "pir"}
+PANELS_KEPT = 4
+PANEL_STATUS = {1: "good", 2: "rejected"}  # 0: no panel yet
+PROFILE_POINTS = 23
+PROFILE_SPACING_M = 2.0
 
 
 class ModbusError(Exception):
@@ -97,6 +104,18 @@ def decode(raw: list[int]) -> dict[str, object]:
     def celsius(at: int) -> float:
         return round(raw[at] / 100.0 - 273.15, 2)
 
+    # The panels the plant remembers, the last one cut first. A place it has
+    # not filled yet is left out.
+    panels = [
+        {
+            "length_m": raw[34 + i] / 100.0,
+            "cure_min": raw[38 + i] / 10000.0,
+            "status": PANEL_STATUS.get(raw[42 + i], raw[42 + i]),
+        }
+        for i in range(PANELS_KEPT)
+        if raw[42 + i] != 0
+    ]
+
     return {
         "map_version": raw[0],
         "lockstep": bool(raw[1] & 1),
@@ -121,6 +140,15 @@ def decode(raw: list[int]) -> dict[str, object]:
         "worst_lateness_ms": raw[26] / 10.0,
         "foam_laydown": FOAM.get(raw[27], raw[27]),
         "foam_press_exit": FOAM.get(raw[28], raw[28]),
+        "panels_cut": word32(29),
+        "panels_rejected": word32(31),
+        "strand_past_saw_m": raw[33] / 100.0,
+        "panels": panels,
+        # A point every PROFILE_SPACING_M, the first at the oven entry.
+        "profile_face_C": [celsius(46 + i) for i in range(PROFILE_POINTS)],
+        "profile_core_C": [celsius(69 + i) for i in range(PROFILE_POINTS)],
+        "profile_cure_min": [raw[92 + i] / 10000.0 for i in range(PROFILE_POINTS)],
+        "foam_front_m": raw[115] / 100.0,  # 0: one foam on the line
     }
 
 

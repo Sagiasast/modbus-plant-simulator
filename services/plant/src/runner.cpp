@@ -22,7 +22,13 @@ std::optional<Recipe> foam_recipe(std::uint16_t code) {
 }
 
 Runner::Runner(PanelLine& line, Exchange& exchange, Clock& clock, double step)
-    : line_{line}, exchange_{exchange}, clock_{clock}, step_{step}, foam_{line.recipe_id()} {
+    : line_{line},
+      exchange_{exchange},
+      clock_{clock},
+      step_{step},
+      saw_{line, reg::decode(reg::kPanelLengthDefault, reg::kLengthScale),
+           reg::decode(reg::kCureRequiredDefault, reg::kFractionScale)},
+      foam_{line.recipe_id()} {
   if (!(step > 0.0)) throw std::invalid_argument{"Runner: the step must be positive"};
   if (line.press_zone_count() > reg::kPressZones) {
     throw std::invalid_argument{"Runner: the register map has room for three press zones"};
@@ -61,6 +67,11 @@ void Runner::apply(const Exchange::HoldingImage& holding, std::uint64_t commands
       line_.set_recipe(*recipe, foam_);
     }
   }
+
+  // The saw. A register that is out of range cannot get here: the exchange
+  // refuses the write.
+  saw_.set_panel_length(decode(holding[holding::kPanelLength], kLengthScale));
+  saw_.set_cure_required(decode(holding[holding::kCureRequired], kFractionScale));
 
   line_.set_line_speed(decode(holding[holding::kLineSpeed], kSpeedScale));
   line_.set_oven_heater(enable * decode(holding[holding::kOvenHeater], kFractionScale));
@@ -106,6 +117,29 @@ void Runner::publish(bool lockstep) {
       static_cast<std::uint16_t>(std::min<std::uint32_t>(stats_.overruns, 65535U));
   image[input::kWorstLateness] = encode(stats_.worst_lateness, kLatenessScale);
 
+  encode32(static_cast<double>(saw_.cut()), 1.0, image[input::kPanelsCut],
+           image[input::kPanelsCut + 1]);
+  encode32(static_cast<double>(saw_.rejected()), 1.0, image[input::kPanelsRejected],
+           image[input::kPanelsRejected + 1]);
+  image[input::kStrandPastSaw] = encode(saw_.strand_past(), kLengthScale);
+  for (std::size_t i = 0; i < kPanelsKept; ++i) {
+    const CutPanel& panel = saw_.panel(i);
+    image[input::kPanelLength + i] = encode(panel.length, kLengthScale);
+    image[input::kPanelCure + i] = encode(panel.cure_min, kFractionScale);
+    image[input::kPanelStatus + i] =
+        !(panel.length > 0.0) ? kPanelNone : panel.rejected ? kPanelRejected : kPanelGood;
+  }
+
+  // The product along the line. Places behind the end of a short line read
+  // as its end.
+  for (std::size_t i = 0; i < kProfilePoints; ++i) {
+    const ProductSample here = line_.sample(static_cast<double>(i) * kProfileSpacing);
+    image[input::kProfileFace + i] = encode(here.bottom, kTemperatureScale);
+    image[input::kProfileCore + i] = encode(here.core, kTemperatureScale);
+    image[input::kProfileCure + i] = encode(here.cure_min, kFractionScale);
+  }
+  image[input::kFoamFront] = encode(line_.foam_front(), kLengthScale);
+
   exchange_.publish(image);
 }
 
@@ -142,6 +176,7 @@ bool Runner::iterate(const std::atomic<bool>* stop) {
 
   apply(fetched.holding, fetched.commands);
   line_.step(step_);
+  saw_.step(line_, step_);
   ++stats_.steps;
 
   if (lockstep) {

@@ -7,6 +7,7 @@
 
 #include "panel/exchange.hpp"
 #include "panel/line.hpp"
+#include "panel/saw.hpp"
 
 namespace panel {
 
@@ -70,6 +71,7 @@ class Runner {
 
   [[nodiscard]] const RunnerStats& stats() const noexcept { return stats_; }
   [[nodiscard]] std::uint32_t steps_pending() const noexcept { return budget_; }
+  [[nodiscard]] const Saw& saw() const noexcept { return saw_; }
 
  private:
   void apply(const Exchange::HoldingImage& holding, std::uint64_t commands);
@@ -80,6 +82,7 @@ class Runner {
   Exchange& exchange_;
   Clock& clock_;
   double step_;
+  Saw saw_;
 
   // Sensor positions along the line [m].
   double oven_exit_;

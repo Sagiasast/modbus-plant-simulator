@@ -10,7 +10,7 @@
 package registers
 
 // MapVersion is the version of this register map.
-const MapVersion = 3
+const MapVersion = 4
 
 // PressZones is the number of press zones the map has room for.
 const PressZones = 3
@@ -51,8 +51,14 @@ const HoldingSetpointBelt = 11
 // HoldingFoam [-]: Foam that is laid from now on. 1: PUR. 2: PIR. What is already in the press keeps its own. Reads 0 on a plant started without foam chemistry, which refuses 1 and 2.
 const HoldingFoam = 14
 
+// HoldingPanelLength [cm]: Length the saw cuts the panels to, 200 to 1200. The panel that is being cut keeps the length it was begun with.
+const HoldingPanelLength = 15
+
+// HoldingCureRequired [0.01 %]: Cure a panel needs at its least cured point when it is cut, 0 to 10000. A panel below it is counted as rejected.
+const HoldingCureRequired = 16
+
 // HoldingCount is the number of holding registers.
-const HoldingCount = 15
+const HoldingCount = 17
 
 // Input registers: measurements. Function code 04.
 
@@ -122,8 +128,38 @@ const InputFoamLaydown = 27
 // InputFoamPressExit [-]: Foam of the panel at the press exit, same values. After a change it follows `foam_laydown` one pass through the press later.
 const InputFoamPressExit = 28
 
+// InputPanelsCut [panels]: Panels the saw has cut since start. First of 2 registers.
+const InputPanelsCut = 29
+
+// InputPanelsRejected [panels]: Panels among them that were cut below `cure_required`. First of 2 registers.
+const InputPanelsRejected = 31
+
+// InputStrandPastSaw [cm]: Strand that has passed the saw since its last cut. The saw stands 1.5 m behind the press exit.
+const InputStrandPastSaw = 33
+
+// InputPanelLength [cm]: Length of the last four panels cut, the last one first. 0: no panel yet. First of 4 registers.
+const InputPanelLength = 34
+
+// InputPanelCure [0.01 %]: Gelling conversion of the same panels at their least cured point, as it passed the saw. Simulator only. First of 4 registers.
+const InputPanelCure = 38
+
+// InputPanelStatus [-]: What became of the same panels. 0: no panel yet. 1: good. 2: rejected. First of 4 registers.
+const InputPanelStatus = 42
+
+// InputProfileFace [0.01 K]: Bottom sheet or facing along the line: a point every 2 m, the first at the oven entry, the last 44 m behind it. First of 23 registers.
+const InputProfileFace = 46
+
+// InputProfileCore [0.01 K]: Foam mid-plane at the same places. Before the foam lay-down it is the bottom sheet. Simulator only. First of 23 registers.
+const InputProfileCore = 69
+
+// InputProfileCure [0.01 %]: Gelling conversion at the least cured point through the thickness, at the same places. Simulator only. First of 23 registers.
+const InputProfileCure = 92
+
+// InputFoamFront [cm]: Where on the line the foam changes from `foam_laydown` to the one before it, from the oven entry. 0: all the foam on the line is the same.
+const InputFoamFront = 115
+
 // InputCount is the number of input registers.
-const InputCount = 29
+const InputCount = 116
 
 // Scales: register = value * scale.
 
@@ -175,3 +211,27 @@ const FoamPur = 1
 
 // FoamPir is the foam code of the PIR formulation.
 const FoamPir = 2
+
+// PanelsKept is the number of cut panels the plant remembers, the last one first.
+const PanelsKept = 4
+
+// ProfilePoints is the number of places along the line the profiles are taken at.
+const ProfilePoints = 23
+
+// ProfileSpacing: metres between two places of a profile, the first at the oven entry.
+const ProfileSpacing = 2.0
+
+// PanelNone is the status of a place for a panel that has not been cut yet.
+const PanelNone = 0
+
+// PanelGood is the status of a panel that passed.
+const PanelGood = 1
+
+// PanelRejected is the status of a panel cut below the required cure.
+const PanelRejected = 2
+
+// PanelLengthMin is the shortest panel the saw cuts, in cm.
+const PanelLengthMin = 200
+
+// PanelLengthMax is the longest panel the saw cuts, in cm.
+const PanelLengthMax = 1200

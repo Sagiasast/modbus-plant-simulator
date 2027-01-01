@@ -2,6 +2,7 @@
 package plant
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"time"
@@ -48,6 +49,118 @@ type Sample struct {
 	FoamSelected  Foam `json:"foam_selected"`
 	FoamLaydown   Foam `json:"foam_laydown"`
 	FoamPressExit Foam `json:"foam_press_exit"`
+
+	// What the saw behind the press cuts the strand to and what it takes for
+	// good, what it has cut so far, and the strand that has passed it since
+	// its last cut.
+	PanelLength    float64 `json:"panel_length_m"`
+	CureRequired   float64 `json:"cure_required"`
+	PanelsCut      uint32  `json:"panels_cut"`
+	PanelsRejected uint32  `json:"panels_rejected"`
+	StrandPastSaw  float64 `json:"strand_past_saw_m"`
+	// The last panels cut, the newest first.
+	Panels Panels `json:"panels"`
+	// The product along the whole line, not only at its sensors.
+	Profile Profile `json:"profile"`
+	// Where on the line the foam changes from the one that is being laid to
+	// the one before it, in metres from the oven entry. 0 while all the foam
+	// on the line is the same.
+	FoamFront float64 `json:"foam_front_m"`
+}
+
+// CutPanel is one panel as the saw cut it.
+type CutPanel struct {
+	Length   float64 `json:"length_m"`
+	CureMin  float64 `json:"cure_min"` // at its least cured point, as it passed the saw
+	Rejected bool    `json:"rejected"` // cut below the required cure
+}
+
+// Panels are the cut panels the plant remembers, the newest first. There are
+// none until the saw has cut for the first time.
+type Panels []CutPanel
+
+// MarshalJSON writes no panels as an empty list, never as null: a reader
+// goes through the list without asking first whether there is one.
+func (p Panels) MarshalJSON() ([]byte, error) {
+	if p == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]CutPanel(p))
+}
+
+// Profile is the product at places along the line, Spacing metres apart, the
+// first at the oven entry.
+type Profile struct {
+	Spacing float64                          `json:"spacing_m"`
+	Face    [registers.ProfilePoints]float64 `json:"face_c"`   // bottom sheet or facing
+	Core    [registers.ProfilePoints]float64 `json:"core_c"`   // foam mid-plane, the sheet before the lay-down
+	CureMin [registers.ProfilePoints]float64 `json:"cure_min"` // at the least cured point through the thickness
+}
+
+// PanelSpec is what the saw is asked for: the length it cuts the panels to,
+// and the cure a panel needs to be taken for good.
+type PanelSpec struct {
+	Length       float64 `json:"length_m"`
+	CureRequired float64 `json:"cure_required"`
+}
+
+// Limits of a panel the saw can be asked for, in metres.
+const (
+	MinPanelLength = registers.PanelLengthMin / registers.LengthScale
+	MaxPanelLength = registers.PanelLengthMax / registers.LengthScale
+)
+
+// Validate reports the first value that cannot be meant. The plant refuses
+// the same ones.
+func (p PanelSpec) Validate() error {
+	if !(p.Length >= MinPanelLength && p.Length <= MaxPanelLength) {
+		return fmt.Errorf("length_m must be %g to %g", MinPanelLength, MaxPanelLength)
+	}
+	if !(p.CureRequired >= 0 && p.CureRequired <= 1) {
+		return fmt.Errorf("cure_required must be 0 to 1")
+	}
+	return nil
+}
+
+// Registers returns the panel as holding registers, starting at
+// registers.HoldingPanelLength.
+func (p PanelSpec) Registers() []uint16 {
+	return []uint16{
+		uint16(math.Round(p.Length * registers.LengthScale)),
+		uint16(math.Round(p.CureRequired * registers.FractionScale)),
+	}
+}
+
+// PanelSpecFromRegisters is the inverse of Registers.
+func PanelSpecFromRegisters(raw []uint16) PanelSpec {
+	return PanelSpec{
+		Length:       float64(raw[0]) / registers.LengthScale,
+		CureRequired: float64(raw[1]) / registers.FractionScale,
+	}
+}
+
+// panelsFromRegisters reads the panels the plant remembers. A place it has
+// not filled yet is left out.
+func panelsFromRegisters(input []uint16) (Panels, error) {
+	panels := make(Panels, 0, registers.PanelsKept)
+	for i := 0; i < registers.PanelsKept; i++ {
+		var rejected bool
+		switch status := input[registers.InputPanelStatus+i]; status {
+		case registers.PanelNone:
+			continue
+		case registers.PanelGood:
+		case registers.PanelRejected:
+			rejected = true
+		default:
+			return nil, fmt.Errorf("plant: panel status %d is not in the register map", status)
+		}
+		panels = append(panels, CutPanel{
+			Length:   float64(input[registers.InputPanelLength+i]) / registers.LengthScale,
+			CureMin:  float64(input[registers.InputPanelCure+i]) / registers.FractionScale,
+			Rejected: rejected,
+		})
+	}
+	return panels, nil
 }
 
 // Foam is a foam formulation, by the name the API uses for it.
@@ -191,6 +304,11 @@ func Decode(input, holding []uint16, at time.Time) (Sample, error) {
 			return Sample{}, err
 		}
 	}
+	panels, err := panelsFromRegisters(input)
+	if err != nil {
+		return Sample{}, err
+	}
+	spec := PanelSpecFromRegisters(holding[registers.HoldingPanelLength : registers.HoldingPanelLength+2])
 	status := input[registers.InputStatus]
 	s := Sample{
 		WallTime:        at,
@@ -224,6 +342,20 @@ func Decode(input, holding []uint16, at time.Time) (Sample, error) {
 		FoamSelected:  foam[0],
 		FoamLaydown:   foam[1],
 		FoamPressExit: foam[2],
+
+		PanelLength:    spec.Length,
+		CureRequired:   spec.CureRequired,
+		PanelsCut:      word32(input, registers.InputPanelsCut),
+		PanelsRejected: word32(input, registers.InputPanelsRejected),
+		StrandPastSaw:  float64(input[registers.InputStrandPastSaw]) / registers.LengthScale,
+		Panels:         panels,
+		Profile:        Profile{Spacing: registers.ProfileSpacing},
+		FoamFront:      float64(input[registers.InputFoamFront]) / registers.LengthScale,
+	}
+	for i := 0; i < registers.ProfilePoints; i++ {
+		s.Profile.Face[i] = celsius(input[registers.InputProfileFace+i])
+		s.Profile.Core[i] = celsius(input[registers.InputProfileCore+i])
+		s.Profile.CureMin[i] = float64(input[registers.InputProfileCure+i]) / registers.FractionScale
 	}
 	for z := 0; z < registers.PressZones; z++ {
 		s.Belt[z] = celsius(input[registers.InputBeltTemperature+z])

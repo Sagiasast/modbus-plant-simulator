@@ -250,6 +250,33 @@ TEST(Exchange, TheFoamIsOneOfTheFormulationsThePlantHas) {
   EXPECT_EQ(fetched.holding[reg::holding::kSetpointOven], 33315);
 }
 
+TEST(Exchange, ThePanelIsWhatTheSawCanCut) {
+  Exchange exchange;
+  Exchange::Fetched fetched = exchange.fetch();
+  EXPECT_EQ(fetched.holding[reg::holding::kPanelLength], 300);    // 3 m
+  EXPECT_EQ(fetched.holding[reg::holding::kCureRequired], 9000);  // 90 %
+
+  ask(exchange, frame(1, 1, {0x10, 0x00, 0x0F, 0x00, 0x02, 0x04, 0x02, 0x58, 0x25, 0x1C}));
+  fetched = exchange.fetch();
+  EXPECT_EQ(fetched.holding[reg::holding::kPanelLength], 600);
+  EXPECT_EQ(fetched.holding[reg::holding::kCureRequired], 9500);
+  EXPECT_EQ(fetched.commands, 0U);  // the operator's choice: no sign of life
+
+  // Shorter than 2 m, longer than 12 m, more than all of it cured.
+  expect_exception(ask(exchange, frame(2, 1, {0x06, 0x00, 0x0F, 0x00, 0xC7})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  expect_exception(ask(exchange, frame(3, 1, {0x06, 0x00, 0x0F, 0x04, 0xB1})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  expect_exception(ask(exchange, frame(4, 1, {0x06, 0x00, 0x10, 0x27, 0x11})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  fetched = exchange.fetch();
+  EXPECT_EQ(fetched.holding[reg::holding::kPanelLength], 600);
+  EXPECT_EQ(fetched.holding[reg::holding::kCureRequired], 9500);
+  // The limits themselves are allowed.
+  EXPECT_EQ(ask(exchange, frame(5, 1, {0x06, 0x00, 0x0F, 0x00, 0xC8})).size(), 12U);
+  EXPECT_EQ(ask(exchange, frame(6, 1, {0x06, 0x00, 0x0F, 0x04, 0xB0})).size(), 12U);
+}
+
 TEST(Exchange, APlantWithoutFoamChemistryHasNoFoamToChoose) {
   Exchange exchange;  // no chemistry
   EXPECT_EQ(exchange.fetch().holding[reg::holding::kFoam], reg::kFoamNone);

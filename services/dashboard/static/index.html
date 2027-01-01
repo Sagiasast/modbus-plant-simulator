@@ -47,6 +47,15 @@
     </section>
 
     <section class="card line" aria-label="The line from the side, in the direction of travel">
+      <div class="line-tools">
+        <span id="tint-label">Colour the panel by</span>
+        <div class="segments" id="tint" role="group" aria-labelledby="tint-label">
+          <button type="button" data-tint="foam">Foam</button>
+          <button type="button" data-tint="temperature">Temperature</button>
+          <button type="button" data-tint="cure">Cure</button>
+        </div>
+        <span class="legend" id="tint-legend"></span>
+      </div>
       <div id="line-view"></div>
     </section>
 
@@ -91,6 +100,22 @@
             <button type="button" id="recipe-reset">Reset</button>
           </div>
           <p class="message" id="recipe-message" role="status"></p>
+        </form>
+
+        <form class="card panel" id="panel" novalidate>
+          <h2>Panel</h2>
+          <p class="hint">The saw cuts the next panel to the new length. A panel that is cut below the required cure is rejected.</p>
+          <label>Length <span class="unit">m</span>
+            <input id="panel-length" type="number" inputmode="decimal" min="2" max="12" step="0.1" required>
+          </label>
+          <label>Cure required <span class="unit">%</span>
+            <input id="panel-cure" type="number" inputmode="decimal" min="0" max="100" step="1" required>
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary" id="panel-apply">Apply</button>
+            <button type="button" id="panel-reset">Reset</button>
+          </div>
+          <p class="message" id="panel-message" role="status"></p>
         </form>
 
         <form class="card panel" id="fault" novalidate>

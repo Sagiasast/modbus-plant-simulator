@@ -5,10 +5,12 @@ import {
   type FaultMode,
   type Foam,
   type FaultStatus,
+  type PanelChoice,
   type Sample,
   type Setpoints,
   type State,
   parseFault,
+  parsePanelChoice,
   parseSample,
   parseSetpoints,
   parseState,
@@ -76,6 +78,11 @@ export async function putSetpoints(setpoints: Setpoints): Promise<Setpoints> {
 /** Chooses the foam that is laid from now on. */
 export async function putFoam(foam: Foam): Promise<void> {
   await request("PUT", "/api/foam", { foam });
+}
+
+/** Sets what the saw cuts. The answer is what the plant now holds. */
+export async function putPanel(panel: PanelChoice): Promise<PanelChoice> {
+  return parsePanelChoice(await request("PUT", "/api/panel", panel));
 }
 
 const RETRY_MS = 1000;
