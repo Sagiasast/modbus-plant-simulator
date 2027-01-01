@@ -553,3 +553,123 @@ export function foamNote(sample: Sample): string {
   }
   return "";
 }
+
+// ---- the line in motion ---------------------------------------------------
+//
+// The plant reports how much panel it has made and how fast it runs. From
+// these two the page moves the drawing: the sheets, the coils, the belts.
+//
+// What comes after the press is not in the plant: it has no saw. The saw and
+// the cut panels are drawn from the length produced alone, with the lengths
+// below, so that the strand is seen to end up as panels. They show nothing
+// that is measured.
+
+/** Length of a cut panel, as the page draws it. */
+export const PANEL_M = 3;
+/** Where the saw waits, in metres from the oven entry. */
+export const SAW_M = EXIT_M + 1.5;
+/** How far the saw travels with the strand while it cuts. */
+export const CUT_M = 1;
+/** Length of the drawing behind the press: the saw and the table. */
+export const RUNOUT_M = 8;
+/** Where the drawing of the line ends. */
+export const END_M = EXIT_M + RUNOUT_M;
+/** The table takes a cut panel away a little faster than the strand follows. */
+const TABLE_LEAD = 0.15;
+
+/**
+ * The longest the page goes on moving the line without word from it, in
+ * seconds of the clock. The gateway sends five samples in this time.
+ */
+export const COAST_S = 1;
+
+/**
+ * How fast the line runs past the eye `elapsedS` seconds after a sample, in
+ * metres per second of the clock. A line in lockstep moves when it is
+ * stepped, not with the clock, and one that is not heard from is taken to
+ * stand.
+ */
+export function pace(sample: Sample, elapsedS: number): number {
+  if (sample.lockstep || elapsedS > COAST_S) {
+    return 0;
+  }
+  return Math.max(0, sample.line_speed_m_s * sample.commands.time_scale);
+}
+
+/** The length produced, `elapsedS` seconds of the clock after a sample said it. */
+export function travelled(sample: Sample, elapsedS: number): number {
+  return sample.produced_m + pace(sample, 0) * Math.min(Math.max(elapsedS, 0), COAST_S);
+}
+
+/** How much of what the drawing is off it makes up in a second, while running. */
+const LEAN = 0.3;
+
+/**
+ * Where the drawing should be, `dt` seconds after it showed `shown`, when
+ * the line is at `target` and runs at `rate` metres per second.
+ *
+ * The drawing runs at the speed of the line and only leans towards the
+ * target: samples come unevenly and in steps of the register, and a drawing
+ * that chased each one would stutter and step back (the plant counts the
+ * length produced in steps of half a metre). So a running line is
+ * drawn between half and one and a half times its speed, never backwards.
+ * Only a line that stands is moved straight to where it is. A jump of more
+ * than a panel is another run of the plant and is taken at once.
+ */
+export function follow(shown: number, target: number, rate: number, dt: number): number {
+  const off = target - shown;
+  if (!Number.isFinite(shown) || Math.abs(off) > PANEL_M) {
+    return target;
+  }
+  const time = Math.max(dt, 0);
+  if (!(rate > 0)) {
+    return shown + off * (1 - Math.exp(-time * 4));
+  }
+  return shown + Math.min(1.5 * rate, Math.max(0.5 * rate, rate + LEAN * off)) * time;
+}
+
+export interface Saw {
+  /** Metres from where it waits, in the direction of travel. */
+  offset_m: number;
+  /** Whether the blade is in the panel. */
+  cutting: boolean;
+}
+
+/**
+ * The saw after `produced` metres: it starts a cut every PANEL_M, travels
+ * with the strand for CUT_M while it cuts, and is back before the next.
+ */
+export function saw(produced: number): Saw {
+  const since = ((produced % PANEL_M) + PANEL_M) % PANEL_M;
+  if (since < CUT_M) {
+    return { offset_m: since, cutting: true };
+  }
+  return { offset_m: Math.max(0, 2 * CUT_M - since), cutting: false };
+}
+
+/** How many panels have been cut off the strand. */
+export function panelsCut(produced: number): number {
+  return Math.max(0, Math.floor((produced - CUT_M) / PANEL_M));
+}
+
+/** Where the uncut strand ends, in metres from the oven entry. */
+export function strandEnd(produced: number): number {
+  return SAW_M + produced - panelsCut(produced) * PANEL_M;
+}
+
+/**
+ * The rear ends of the cut panels that are still on the table, the last one
+ * cut first, in metres from the oven entry.
+ */
+export function panelsOnTable(produced: number): number[] {
+  const rears: number[] = [];
+  for (let cut = panelsCut(produced); cut >= 1; cut--) {
+    const sinceCut = produced - cut * PANEL_M;
+    const rear = SAW_M + sinceCut + TABLE_LEAD * (sinceCut - CUT_M);
+    if (rear >= END_M) {
+      break;
+    }
+    rears.push(rear);
+  }
+  return rears;
+}

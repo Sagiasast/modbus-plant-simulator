@@ -3,7 +3,19 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
+  COAST_S,
+  CUT_M,
+  END_M,
   EXIT_M,
+  PANEL_M,
+  SAW_M,
+  follow,
+  pace,
+  panelsCut,
+  panelsOnTable,
+  saw,
+  strandEnd,
+  travelled,
   History,
   LAYDOWN_M,
   OVEN,
@@ -341,4 +353,92 @@ test("a change of foam is told while the press holds both", () => {
 test("a plant without foam chemistry is told as that", () => {
   const inert = at(1, { foam_selected: "none", foam_laydown: "none", foam_press_exit: "none" });
   assert.equal(foamNote(inert), "This plant runs without foam chemistry.");
+});
+
+// ---- the line in motion ---------------------------------------------------
+
+test("between two samples the line goes on at its speed and its pace", () => {
+  // 6 m/min at 10 × real time is 1 m in a second of the clock.
+  const sample = at(1, { produced_m: 50, line_speed_m_s: 0.1 });
+  const fast = { ...sample, commands: { ...sample.commands, time_scale: 10 } };
+  assert.equal(travelled(fast, 0), 50);
+  assert.ok(Math.abs(travelled(fast, 0.5) - 50.5) < 1e-9);
+  assert.equal(travelled({ ...fast, line_speed_m_s: 0 }, 0.5), 50);
+});
+
+test("a line that is not heard from comes to rest", () => {
+  const sample = at(1, { produced_m: 50, line_speed_m_s: 0.1 });
+  const fast = { ...sample, commands: { ...sample.commands, time_scale: 10 } };
+  assert.equal(travelled(fast, 60), travelled(fast, COAST_S));
+  assert.equal(travelled(fast, -1), 50);
+});
+
+test("a line in lockstep does not move with the clock", () => {
+  const stepped = at(1, { produced_m: 50, line_speed_m_s: 0.1, lockstep: true });
+  assert.equal(travelled(stepped, 0.5), 50);
+  assert.equal(pace(stepped, 0.5), 0);
+});
+
+test("the pace is the speed past the eye, while the line is heard from", () => {
+  const sample = at(1, { line_speed_m_s: 0.1 });
+  const fast = { ...sample, commands: { ...sample.commands, time_scale: 10 } };
+  assert.ok(Math.abs(pace(fast, 0.1) - 1) < 1e-9);
+  assert.equal(pace(fast, COAST_S + 0.1), 0);
+});
+
+test("a running line is drawn at its speed, leaning towards where it is", () => {
+  // On the spot: exactly the speed of the line.
+  assert.ok(Math.abs(follow(10, 10, 1, 0.016) - 10.016) < 1e-9);
+  // Behind: a little faster. Ahead: slower, and never backwards.
+  const behind = follow(10, 10.1, 1, 0.016) - 10;
+  assert.ok(behind > 0.016 && behind <= 0.024 + 1e-9);
+  const ahead = follow(10, 9.9, 1, 0.016) - 10;
+  assert.ok(ahead > 0 && ahead < 0.016);
+  assert.ok(Math.abs(follow(10, 8, 1, 0.016) - 10.008) < 1e-9);
+  assert.ok(Math.abs(follow(10, 12, 1, 0.016) - 10.024) < 1e-9);
+});
+
+test("a standing line is moved to where it is, and another run is taken at once", () => {
+  const next = follow(10, 10.2, 0, 0.016);
+  assert.ok(next > 10 && next < 10.2);
+  assert.equal(follow(10, 10.2, 0, 0), 10);
+  assert.ok(Math.abs(follow(10, 10.2, 0, 5) - 10.2) < 1e-6);
+  assert.equal(follow(NaN, 7, 1, 0.016), 7);
+  assert.equal(follow(400, 0.5, 1, 0.016), 0.5);
+});
+
+test("the saw cuts while it travels with the strand, and is back for the next cut", () => {
+  assert.deepEqual(saw(2 * PANEL_M), { offset_m: 0, cutting: true });
+  assert.deepEqual(saw(2 * PANEL_M + 0.5), { offset_m: 0.5, cutting: true });
+  assert.deepEqual(saw(2 * PANEL_M + CUT_M + 0.25), { offset_m: CUT_M - 0.25, cutting: false });
+  assert.deepEqual(saw(3 * PANEL_M - 0.1), { offset_m: 0, cutting: false });
+});
+
+test("a panel is cut when the saw is through, and the strand then ends at the saw", () => {
+  assert.equal(panelsCut(0), 0);
+  assert.equal(panelsCut(PANEL_M + CUT_M - 0.01), 0);
+  assert.equal(panelsCut(PANEL_M + CUT_M), 1);
+  assert.equal(panelsCut(93.5), 30);
+  // Until the cut is through the strand still carries the panel in front.
+  assert.ok(Math.abs(strandEnd(PANEL_M + CUT_M - 0.01) - (SAW_M + PANEL_M + CUT_M - 0.01)) < 1e-9);
+  assert.equal(strandEnd(PANEL_M + CUT_M), SAW_M + CUT_M);
+});
+
+test("cut panels leave the strand behind and then the table", () => {
+  assert.deepEqual(panelsOnTable(PANEL_M), []);
+  // Just cut: the panel begins where the strand ends.
+  const produced = 5 * PANEL_M + CUT_M;
+  const justCut = panelsOnTable(produced);
+  assert.equal(justCut[0], strandEnd(produced));
+  // Later there is a gap, and it is in front of the strand.
+  const later = panelsOnTable(produced + 1);
+  assert.ok((later[0] as number) > strandEnd(produced + 1));
+  for (const rears of [justCut, later, panelsOnTable(93.5)]) {
+    assert.ok(rears.length <= 3);
+    rears.forEach((rear, k) => {
+      assert.ok(rear >= SAW_M && rear < END_M);
+      // No panel lies on the one before it.
+      assert.ok(k === 0 || (rears[k - 1] as number) + PANEL_M < rear);
+    });
+  }
 });

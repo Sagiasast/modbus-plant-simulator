@@ -331,10 +331,52 @@ main {
   stroke-width: 1.5;
 }
 
-.line .saw {
-  stroke: var(--text);
-  stroke-width: 1.5;
+.line .gauge {
+  stroke: var(--text-2);
+  stroke-width: 1;
   stroke-dasharray: 4 3;
+}
+
+/* What shows the line run: ribs on the sheets, slats on the belts, spokes. */
+.line .ribs {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 6;
+}
+
+.line .slats {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 5;
+}
+
+.line .wind {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 0.75;
+}
+
+.line .spoke {
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+}
+
+.line .roller {
+  fill: var(--grid);
+  stroke: var(--text-2);
+  stroke-width: 1;
+}
+
+.line .rail {
+  stroke: var(--text-2);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.line .blade {
+  fill: var(--surface);
+  stroke: var(--text);
+  stroke-width: 2.5;
 }
 
 .line .mark {
