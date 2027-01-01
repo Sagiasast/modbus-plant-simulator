@@ -12,7 +12,10 @@ services:
     # How fast the line runs against the clock: 1 is real time, 10 is ten
     # times as fast, 0 is as fast as the machine allows.
     #   TIME_SCALE=10 docker compose up
-    command: ["--time-scale", "${TIME_SCALE:-1}"]
+    # The foam the line starts with: pur, pir, or none for no foam chemistry.
+    # Between pur and pir it can be changed while the line runs.
+    #   RECIPE=pir docker compose up
+    command: ["--time-scale", "${TIME_SCALE:-1}", "--recipe", "${RECIPE:-pur}"]
     ports:
       - "1502:1502"  # Modbus TCP, see docs/register-map.md
 

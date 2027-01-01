@@ -6,18 +6,20 @@
 // state of its own that the line does not have: after a reload it shows the
 // same.
 
-import { ApiError, getFault, getHistory, getState, putFault, putSetpoints, stream } from "./api.js";
+import { ApiError, getFault, getHistory, getState, putFault, putFoam, putSetpoints, stream } from "./api.js";
 import { LineChart, type Series } from "./chart.js";
 import { LineView } from "./line-view.js";
 import {
   type FaultMode,
   type FaultStatus,
+  type Foam,
   History,
   OVEN,
   PRESS_ZONES,
   type RecipeText,
   type Sample,
   clock,
+  foamNote,
   heating,
   metresPerMinute,
   pressTime,
@@ -246,9 +248,12 @@ const recipeInputs = {
   oven: el<HTMLInputElement>("sp-oven"),
   belts: zones.map((zone) => el<HTMLInputElement>(`sp-belt-${zone}`)),
 };
+const foamSelect = el<HTMLSelectElement>("sp-foam");
 /** What the line works to, as the form would show it. */
 let inUse: RecipeText | null = null;
-/** The user has typed something that is not applied yet. */
+/** The foam that is chosen on the line. */
+let foamInUse: Foam | null = null;
+/** The user has typed or chosen something that is not applied yet. */
 let editing = false;
 
 const typed = (): RecipeText => ({
@@ -271,13 +276,29 @@ function say(where: HTMLElement, text: string, kind: "" | "error" | "done" = "")
 }
 
 function drawRecipe(sample: Sample): void {
+  const note = el("foam-note");
+  note.textContent = foamNote(sample);
+  note.hidden = note.textContent === "";
+  // A plant without foam chemistry has no foam to choose.
+  foamSelect.disabled = sample.foam_selected === "none";
+
+  const foamChanged = sample.foam_selected !== foamInUse;
+  foamInUse = sample.foam_selected;
+  if (foamChanged && !editing) {
+    foamSelect.value = foamInUse;
+  }
   if (sample.setpoints === null) {
     return;
   }
   const now = recipeText(sample.setpoints);
-  const changed = inUse === null || !sameRecipe(now, inUse);
+  const first = inUse === null;
+  const changed = first || !sameRecipe(now, inUse as RecipeText) || foamChanged;
   inUse = now;
-  if (!editing) {
+  if (first) {
+    // The first setpoints the page learns of go into the fields even if the
+    // foam was already chosen: until now there was nothing in them to keep.
+    fill(now);
+  } else if (!editing) {
     if (changed) {
       fill(now);
     }
@@ -289,7 +310,7 @@ function drawRecipe(sample: Sample): void {
 }
 
 recipeForm.addEventListener("input", () => {
-  editing = inUse === null || !sameRecipe(typed(), inUse);
+  editing = inUse === null || !sameRecipe(typed(), inUse) || foamSelect.value !== foamInUse;
   say(recipeMessage, editing ? "Not applied yet." : "");
 });
 
@@ -297,6 +318,9 @@ el("recipe-reset").addEventListener("click", () => {
   editing = false;
   if (inUse !== null) {
     fill(inUse);
+  }
+  if (foamInUse !== null) {
+    foamSelect.value = foamInUse;
   }
   say(recipeMessage, "");
 });
@@ -310,7 +334,17 @@ recipeForm.addEventListener("submit", (event) => {
   }
   const apply = el<HTMLButtonElement>("recipe-apply");
   apply.disabled = true;
-  putSetpoints(result.setpoints)
+  // The foam first: if the plant does not take it, the temperatures that
+  // were meant for it are not sent either.
+  const chosen = foamSelect.value as Foam;
+  const foamFirst = chosen !== foamInUse && chosen !== "none" ? putFoam(chosen) : Promise.resolve();
+  foamFirst
+    .then(() => {
+      if (chosen !== "none") {
+        foamInUse = chosen;
+      }
+      return putSetpoints(result.setpoints);
+    })
     .then((stored) => {
       // What the plant holds now, which may be rounded to its resolution.
       inUse = recipeText(stored);

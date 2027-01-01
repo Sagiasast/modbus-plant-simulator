@@ -6,7 +6,7 @@
 // heats carries its colour, the same as on the charts, and its values above
 // it. What is measured on the product is written where it is measured.
 
-import { EXIT_M, LAYDOWN_M, LINE, OVEN, PRESS_ZONES, type Sample, heating } from "./model.js";
+import { EXIT_M, FOAM_NAME, LAYDOWN_M, LINE, OVEN, PRESS_ZONES, type Sample, heating } from "./model.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const HEIGHT = 330;
@@ -268,7 +268,23 @@ export class LineView {
       ["core", sample.core_press_exit_c, middle],
       ["bottom face", sample.face_bottom_press_exit_c, Y.faceBottom],
     ];
-    this.plot.append(text("Press exit", "unit-name", { x: right, y: Y.faceTop - 26 }));
+    // Which foam this panel is made of: after a change, not yet the one laid.
+    const title = text("Press exit", "unit-name", { x: right, y: Y.faceTop - 26 });
+    if (sample.foam_press_exit !== "none") {
+      const made = svg("tspan", { class: "note", dx: 6 });
+      made.textContent = FOAM_NAME[sample.foam_press_exit];
+      title.append(made);
+    }
+    this.plot.append(title);
+    if (sample.foam_laydown !== "none") {
+      this.plot.append(
+        text(FOAM_NAME[sample.foam_laydown], "unit-name", {
+          x: this.x(LAYDOWN_M) - 18,
+          y: Y.sheetTop - 38,
+          "text-anchor": "middle",
+        }),
+      );
+    }
     for (const [name, value, y] of rows) {
       const row = text(degrees(value), "reading", { x: right, y, dy: "0.32em" });
       const label = svg("tspan", { class: "note", dx: 6 });

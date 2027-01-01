@@ -3,6 +3,7 @@
 
 import {
   type FaultMode,
+  type Foam,
   type FaultStatus,
   type Sample,
   type Setpoints,
@@ -70,6 +71,11 @@ export async function putFault(mode: FaultMode, delayMs: number): Promise<FaultS
 /** Writes a recipe. The answer is what the plant now holds. */
 export async function putSetpoints(setpoints: Setpoints): Promise<Setpoints> {
   return parseSetpoints(await request("PUT", "/api/setpoints", setpoints));
+}
+
+/** Chooses the foam that is laid from now on. */
+export async function putFoam(foam: Foam): Promise<void> {
+  await request("PUT", "/api/foam", { foam });
 }
 
 const RETRY_MS = 1000;

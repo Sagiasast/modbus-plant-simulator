@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -283,6 +284,77 @@ func TestSetpointsReportAPlantThatDoesNotTakeThem(t *testing.T) {
 	// And a gateway that was not given the means says so.
 	readOnly, _ := serve(t, nil)
 	if code := put(t, readOnly.URL+"/api/setpoints", body, nil); code != 404 {
+		t.Fatalf("read-only gateway: status %d", code)
+	}
+}
+
+// ---- foam -----------------------------------------------------------------------------
+
+func serveWithFoam(t *testing.T, setter func(plant.Foam) error) (*httptest.Server, *telemetry.Store) {
+	t.Helper()
+	store := telemetry.NewStore(100)
+	server := httptest.NewServer((&Server{Store: store, SetFoam: setter}).Handler())
+	t.Cleanup(server.Close)
+	return server, store
+}
+
+func TestFoamIsReadFromTheLatestSample(t *testing.T) {
+	server, store := serve(t, nil)
+	if code := get(t, server.URL+"/api/foam", nil); code != 404 {
+		t.Fatalf("before any sample: status %d", code)
+	}
+	// A change under way: PIR was chosen and is laid, PUR still comes out.
+	store.Add(plant.Sample{SimTime: 1, FoamSelected: plant.FoamPir, FoamLaydown: plant.FoamPir, FoamPressExit: plant.FoamPur})
+	var got map[string]string
+	if code := get(t, server.URL+"/api/foam", &got); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	want := map[string]string{"selected": "pir", "laydown": "pir", "press_exit": "pur"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestFoamIsChosenByName(t *testing.T) {
+	var chosen []plant.Foam
+	server, _ := serveWithFoam(t, func(f plant.Foam) error {
+		chosen = append(chosen, f)
+		return nil
+	})
+	var answer map[string]string
+	if code := put(t, server.URL+"/api/foam", `{"foam":"pir"}`, &answer); code != 200 || answer["foam"] != "pir" {
+		t.Fatalf("status %d, answer %v", code, answer)
+	}
+	if len(chosen) != 1 || chosen[0] != plant.FoamPir {
+		t.Fatalf("chosen %v", chosen)
+	}
+	for _, body := range []string{
+		`{"foam":"none"}`, // not a foam to lay
+		`{"foam":"PIR"}`,
+		`{"foam":"epoxy"}`,
+		`{"foam":2}`,
+		`{"foam":"pir","oven_c":60}`,
+		`{}`,
+		`not json`,
+		``,
+	} {
+		if code := put(t, server.URL+"/api/foam", body, nil); code != 400 {
+			t.Errorf("%q: status %d", body, code)
+		}
+	}
+	if len(chosen) != 1 {
+		t.Fatalf("%d refused requests reached the plant", len(chosen)-1)
+	}
+}
+
+func TestFoamReportsAPlantThatDoesNotTakeIt(t *testing.T) {
+	// A plant without foam chemistry refuses the write.
+	server, _ := serveWithFoam(t, func(plant.Foam) error { return io.ErrUnexpectedEOF })
+	if code := put(t, server.URL+"/api/foam", `{"foam":"pur"}`, nil); code != http.StatusBadGateway {
+		t.Fatalf("status %d", code)
+	}
+	readOnly, _ := serve(t, nil)
+	if code := put(t, readOnly.URL+"/api/foam", `{"foam":"pur"}`, nil); code != 404 {
 		t.Fatalf("read-only gateway: status %d", code)
 	}
 }

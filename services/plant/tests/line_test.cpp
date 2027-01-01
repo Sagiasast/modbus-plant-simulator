@@ -232,6 +232,134 @@ TEST(PanelLine, PirRunsHotterThanPur) {
             peak_at_press_exit(panel::Recipe::pur()) + 15.0);
 }
 
+// ---- changing the foam while the line runs --------------------------------
+
+// A line in production with the first recipe, labelled 1, at 6 m/min.
+PanelLine in_production(const LineParams& base) {
+  LineParams p = base;
+  p.recipe = panel::Recipe::pur();
+  p.recipe_id = 1;
+  PanelLine line{p};
+  line.set_line_speed(0.1);
+  for (int k = 0; k < 6000; ++k) line.step(0.1);  // 10 min
+  return line;
+}
+
+TEST(PanelLine, TheFoamIsLabelledWhereThereIsFoam) {
+  LineParams p = LineParams::reference();
+  p.recipe_id = 7;
+  const PanelLine line{p};
+  EXPECT_EQ(line.recipe_id(), 7);
+  // The panel the line is threaded with counts as the foam it starts with.
+  EXPECT_EQ(line.sample(p.laydown_position() + 1.0).recipe_id, 7);
+  EXPECT_EQ(line.sample(p.laydown_position() - 1.0).recipe_id, 0);  // bare sheets
+}
+
+TEST(PanelLine, ANewFoamTravelsWithTheProduct) {
+  const LineParams p = LineParams::reference();
+  PanelLine line = in_production(p);
+  const double head = p.laydown_position();
+  const double exit = head + p.press_length() - 0.01;
+
+  line.set_recipe(panel::Recipe::pir(), 2);
+  EXPECT_EQ(line.recipe_id(), 2);
+  // Nothing on the line has changed yet.
+  EXPECT_EQ(line.sample(head + 0.5).recipe_id, 1);
+  EXPECT_EQ(line.sample(exit).recipe_id, 1);
+
+  // Two minutes at 6 m/min: the new foam is 12 m into the 24 m press.
+  for (int k = 0; k < 1200; ++k) line.step(0.1);
+  EXPECT_EQ(line.sample(head + 0.5).recipe_id, 2);
+  EXPECT_EQ(line.sample(head + 11.0).recipe_id, 2);
+  EXPECT_EQ(line.sample(head + 13.0).recipe_id, 1);
+  EXPECT_EQ(line.sample(exit).recipe_id, 1);
+
+  // Two more and a little: it has reached the exit.
+  for (int k = 0; k < 1250; ++k) line.step(0.1);
+  EXPECT_EQ(line.sample(exit).recipe_id, 2);
+}
+
+TEST(PanelLine, FoamInThePressGoesOnReactingByItsOwnRecipe) {
+  // Belts that hold their temperature, so that what happens at the entry of
+  // the press cannot reach the exit through them.
+  const LineParams p = held_at(333.15);
+  PanelLine changed = in_production(p);
+  PanelLine unchanged = in_production(p);
+  changed.set_recipe(panel::Recipe::pir(), 2);
+  const double head = p.laydown_position();
+  const double exit = head + p.press_length() - 0.01;
+
+  for (int k = 0; k < 1200; ++k) {  // the new foam is halfway
+    changed.step(0.1);
+    unchanged.step(0.1);
+  }
+  // The first foam leaves the press exactly as if nothing had been changed.
+  EXPECT_EQ(changed.sample(exit).cure_min, unchanged.sample(exit).cure_min);
+  EXPECT_EQ(changed.sample(exit).core, unchanged.sample(exit).core);
+  // Behind it the other foam reacts its own way. 80 s after the lay-down PIR
+  // is still well behind PUR: it starts slower and ends hotter.
+  EXPECT_LT(changed.sample(head + 8.0).peak, unchanged.sample(head + 8.0).peak - 20.0);
+
+  // Once the new foam fills the press, the exit is that of a PIR line.
+  for (int k = 0; k < 2400; ++k) changed.step(0.1);
+  LineParams pir = p;
+  pir.recipe = panel::Recipe::pir();
+  PanelLine reference{pir};
+  reference.set_line_speed(0.1);
+  for (int k = 0; k < 6000; ++k) reference.step(0.1);
+  EXPECT_NEAR(changed.sample(exit).peak, reference.sample(exit).peak, 0.05);
+  EXPECT_NEAR(changed.sample(exit).cure_min, reference.sample(exit).cure_min, 1e-3);
+}
+
+TEST(PanelLine, ChoosingTheFoamThatIsLaidChangesNothing) {
+  const LineParams p = LineParams::reference();
+  PanelLine again = in_production(p);
+  PanelLine untouched = in_production(p);
+  again.set_recipe(panel::Recipe::pur(), 1);
+  for (int k = 0; k < 3000; ++k) {
+    again.step(0.1);
+    untouched.step(0.1);
+  }
+  const double exit = p.laydown_position() + p.press_length() - 0.01;
+  EXPECT_EQ(again.sample(exit).cure_min, untouched.sample(exit).cure_min);
+  EXPECT_EQ(again.ledger().reaction, untouched.ledger().reaction);
+  EXPECT_EQ(again.press_zone(0).temperature, untouched.press_zone(0).temperature);
+}
+
+TEST(PanelLine, TheEnergyBooksCloseAcrossAFoamChange) {
+  PanelLine line{LineParams::reference()};
+  line.set_line_speed(0.1);
+  const double stored_before = line.product_heat_content();
+  for (int k = 0; k < 12000; ++k) {  // 20 min, the foam changes after 10
+    if (k == 6000) line.set_recipe(panel::Recipe::pir(), 2);
+    thermostats(line, 333.15, 333.15);
+    line.step(0.1);
+  }
+  const auto& e = line.ledger();
+  ASSERT_GT(e.heaters, 0.0);
+  EXPECT_LT(std::abs(e.equipment_imbalance()) / e.heaters, 1e-10);
+  // Each cross-section released the heat of the foam it was laid with.
+  const double stored = line.product_heat_content() - stored_before;
+  const double defect =
+      e.to_product + e.product_in + e.reaction - e.product_ambient_loss - e.product_out - stored;
+  ASSERT_GT(e.to_product, 0.0);
+  EXPECT_LT(std::abs(defect) / e.to_product, 1e-9);
+}
+
+TEST(PanelLine, AFoamThatCannotBeLaidIsRefused) {
+  PanelLine line{LineParams::reference()};
+  panel::Recipe broken = panel::Recipe::pur();
+  broken.hydroxyl = -1.0;
+  EXPECT_THROW(line.set_recipe(broken, 2), std::invalid_argument);
+  EXPECT_EQ(line.recipe_id(), 0);  // still the foam it was built with
+
+  LineParams inert = LineParams::reference();
+  inert.recipe.reset();
+  PanelLine conducting{inert};
+  EXPECT_THROW(conducting.set_recipe(panel::Recipe::pur(), 1), std::logic_error);
+  EXPECT_EQ(conducting.recipe_id(), 0);
+}
+
 TEST(PanelLine, PanelAlreadyOnTheLineAtStartIsInert) {
   PanelLine line{LineParams::reference()};  // stopped: no fresh foam arrives
   for (int k = 0; k < 2000; ++k) line.step(0.5);

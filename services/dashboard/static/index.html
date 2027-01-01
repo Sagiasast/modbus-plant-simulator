@@ -63,6 +63,14 @@
         <form class="card panel" id="recipe" novalidate>
           <h2>Setpoints</h2>
           <p class="hint">The controller follows a new recipe within a second, without a restart.</p>
+          <label>Foam
+            <select id="sp-foam">
+              <option value="pur">PUR</option>
+              <option value="pir">PIR</option>
+              <option value="none" hidden disabled>none</option>
+            </select>
+          </label>
+          <p class="hint" id="foam-note" hidden></p>
           <label>Line speed <span class="unit">m/min</span>
             <input id="sp-speed" type="number" inputmode="decimal" min="0" max="60" step="0.06" required>
           </label>

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -49,8 +50,12 @@ struct LineParams {
   Material foam;
   double core_thickness;  ///< m
   std::size_t core_nodes;
-  /// Foam formulation. Without one the foam is inert and only conducts.
+  /// Foam formulation the line starts with. Without one the foam is inert
+  /// and only conducts, and no other can be laid later.
   std::optional<Recipe> recipe;
+  /// A label for that formulation. The model does not interpret it: it
+  /// travels with the foam and comes back in ProductSample.
+  std::uint16_t recipe_id = 0;
 
   double ambient_temperature;            ///< K
   double sheet_entry_temperature;        ///< K, sheets arriving from profiling
@@ -86,6 +91,9 @@ struct ProductSample {
   /// through the thickness. Both are 0 for bare sheets and for inert foam.
   double cure_core;
   double cure_min;
+  /// Label of the formulation this foam was laid with, 0 for bare sheets.
+  /// Between two cross-sections it is that of the nearer one.
+  std::uint16_t recipe_id = 0;
 };
 
 /// Oven or press zone after the latest step.
@@ -137,12 +145,21 @@ class PanelLine {
   void set_line_speed(double metres_per_second) noexcept;
   void set_oven_heater(double command) noexcept;
   void set_press_heater(std::size_t zone, double command);
+  /// Change the foam that is laid from now on. What is already between the
+  /// sheets keeps the formulation it was laid with and goes on reacting by
+  /// it, so for one pass through the press the line holds both.
+  /// @param id a label of the caller's choice, see LineParams::recipe_id
+  /// @throws std::invalid_argument on a non-physical recipe
+  /// @throws std::logic_error on a line that was built without a recipe
+  void set_recipe(const Recipe& recipe, std::uint16_t id);
 
   /// Advance transport and heat exchange by dt [s].
   void step(double dt) noexcept;
 
   [[nodiscard]] double time() const noexcept { return time_; }
   [[nodiscard]] double line_speed() const noexcept { return speed_; }
+  /// Label of the foam that is laid now, 0 on a line without a recipe.
+  [[nodiscard]] std::uint16_t recipe_id() const noexcept { return laid_id_; }
   /// Metres of product that have left the line.
   [[nodiscard]] double produced_length() const noexcept { return produced_; }
 
@@ -171,6 +188,8 @@ class PanelLine {
     bool foamed;
     PanelColumn column;
     std::array<CureState, PanelColumn::kMaxNodes> cure;
+    Recipe recipe;  ///< what this foam was laid with; unused without chemistry
+    std::uint16_t recipe_id;
   };
 
   [[nodiscard]] Slice& at(std::size_t i) noexcept { return slices_[(head_ + i) % slices_.size()]; }
@@ -193,6 +212,9 @@ class PanelLine {
   std::vector<Slice> slices_;  ///< ring buffer, see head_
   std::size_t head_ = 0;       ///< storage index of slice 0
   double offset_ = 0.0;        ///< m, position of slice 0
+
+  Recipe laid_{};  ///< the foam laid at the moment; unused without chemistry
+  std::uint16_t laid_id_ = 0;
 
   double speed_ = 0.0;
   double produced_ = 0.0;

@@ -30,6 +30,9 @@ type Server struct {
 	// SetSetpoints writes new setpoints to the plant. nil if the gateway may
 	// not change them.
 	SetSetpoints func(plant.Setpoints) error
+	// SetFoam chooses the foam the plant lays from now on. nil if the gateway
+	// may not change it.
+	SetFoam func(plant.Foam) error
 	// WebDir is the folder of the dashboard's files, served at /. Empty if
 	// the gateway serves no page.
 	WebDir string
@@ -52,6 +55,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/fault", s.putFault)
 	mux.HandleFunc("GET /api/setpoints", s.getSetpoints)
 	mux.HandleFunc("PUT /api/setpoints", s.putSetpoints)
+	mux.HandleFunc("GET /api/foam", s.getFoam)
+	mux.HandleFunc("PUT /api/foam", s.putFoam)
 	if s.WebDir != "" {
 		mux.Handle("GET /", s.web())
 	}
@@ -283,4 +288,52 @@ func (s *Server) putSetpoints(w http.ResponseWriter, r *http.Request) {
 	}
 	// Answer with what the registers now hold: they have a fixed resolution.
 	writeJSON(w, http.StatusOK, plant.SetpointsFromRegisters(setpoints.Registers()))
+}
+
+// FoamState is the answer of GET /api/foam.
+type FoamState struct {
+	Selected  plant.Foam `json:"selected"`   // what was chosen
+	Laydown   plant.Foam `json:"laydown"`    // what is being laid
+	PressExit plant.Foam `json:"press_exit"` // what the panel leaving the press is made of
+}
+
+// getFoam serves the foam on the line, as of the last read.
+func (s *Server) getFoam(w http.ResponseWriter, _ *http.Request) {
+	sample, ok := s.Store.Latest()
+	if !ok {
+		writeError(w, http.StatusNotFound, "the plant has not been read yet")
+		return
+	}
+	writeJSON(w, http.StatusOK, FoamState{
+		Selected: sample.FoamSelected, Laydown: sample.FoamLaydown, PressExit: sample.FoamPressExit})
+}
+
+// putFoam serves PUT /api/foam with a body like {"foam":"pir"}.
+//
+// The plant lays the new foam from its next step on. The panel already in
+// the press keeps the foam it was made with, so "press_exit" follows one
+// pass through the press later.
+func (s *Server) putFoam(w http.ResponseWriter, r *http.Request) {
+	if s.SetFoam == nil {
+		writeError(w, http.StatusNotFound, "this gateway may not change the foam")
+		return
+	}
+	var body struct {
+		Foam *plant.Foam `json:"foam"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || body.Foam == nil {
+		writeError(w, http.StatusBadRequest, `body must be JSON like {"foam":"pir"}`)
+		return
+	}
+	if _, err := body.Foam.Register(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.SetFoam(*body.Foam); err != nil {
+		writeError(w, http.StatusBadGateway, "the plant did not take the foam: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]plant.Foam{"foam": *body.Foam})
 }

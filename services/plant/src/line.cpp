@@ -136,18 +136,25 @@ PanelLine::PanelLine(LineParams params) : params_{std::move(params)} {
   const auto count =
       static_cast<std::size_t>(std::llround(params_.total_length() / params_.slice_length));
   const double entry = params_.sheet_entry_temperature;
+  if (params_.recipe) {
+    laid_ = *params_.recipe;
+    laid_id_ = params_.recipe_id;
+  }
   slices_.assign(count, Slice{.bottom_sheet = entry,
                               .top_sheet = entry,
                               .foamed = false,
                               .column = PanelColumn{layout, params_.mix_temperature},
-                              .cure = {}});
+                              .cure = {},
+                              .recipe = laid_,
+                              .recipe_id = 0});
   // The line starts threaded: everything past the lay-down is already panel,
   // fully cured and cold.
   for (std::size_t i = 0; i < count; ++i) {
     if (slice_position(i) >= params_.laydown_position()) {
       slices_[i].foamed = true;
       slices_[i].column.reset(entry, params_.mix_temperature, entry);
-      if (params_.recipe) slices_[i].cure.fill(CureState::spent(*params_.recipe));
+      slices_[i].recipe_id = laid_id_;
+      if (params_.recipe) slices_[i].cure.fill(CureState::spent(laid_));
     }
   }
 }
@@ -164,6 +171,15 @@ void PanelLine::set_press_heater(std::size_t zone, double command) {
   press_.at(zone).heater_command = std::clamp(command, 0.0, 1.0);
 }
 
+void PanelLine::set_recipe(const Recipe& recipe, std::uint16_t id) {
+  if (!params_.recipe) {
+    throw std::logic_error{"PanelLine: this line was built without foam chemistry"};
+  }
+  validate(recipe);
+  laid_ = recipe;
+  laid_id_ = id;
+}
+
 double PanelLine::slice_position(std::size_t i) const noexcept {
   return offset_ + static_cast<double>(i) * params_.slice_length;
 }
@@ -176,7 +192,8 @@ ProductSample PanelLine::view(const Slice& s) const noexcept {
             .core = s.bottom_sheet,
             .peak = std::max(s.bottom_sheet, s.top_sheet),
             .cure_core = 0.0,
-            .cure_min = 0.0};
+            .cure_min = 0.0,
+            .recipe_id = 0};
   }
   const auto temperatures = s.column.temperatures();
   double peak = temperatures[0];
@@ -191,7 +208,8 @@ ProductSample PanelLine::view(const Slice& s) const noexcept {
           .core = s.column.core_temperature(),
           .peak = peak,
           .cure_core = params_.recipe ? s.cure[temperatures.size() / 2].gel : 0.0,
-          .cure_min = cure_min};
+          .cure_min = cure_min,
+          .recipe_id = s.recipe_id};
 }
 
 ProductSample PanelLine::slice(std::size_t i) const {
@@ -216,7 +234,8 @@ ProductSample PanelLine::sample(double position) const noexcept {
           .core = blend(a.core, b.core),
           .peak = blend(a.peak, b.peak),
           .cure_core = blend(a.cure_core, b.cure_core),
-          .cure_min = blend(a.cure_min, b.cure_min)};
+          .cure_min = blend(a.cure_min, b.cure_min),
+          .recipe_id = f < 0.5 ? a.recipe_id : b.recipe_id};
 }
 
 Station PanelLine::station_at(double position) const noexcept {
@@ -285,6 +304,8 @@ void PanelLine::step(double dt) noexcept {
       const double sheets = heat_content(s);
       s.column.reset(s.bottom_sheet, params_.mix_temperature, s.top_sheet);
       s.cure.fill(CureState{});
+      s.recipe = laid_;
+      s.recipe_id = laid_id_;
       s.foamed = true;
       ledger_.product_in += heat_content(s) - sheets;
     }
@@ -314,7 +335,7 @@ void PanelLine::step(double dt) noexcept {
       if (params_.recipe) {
         const auto temperatures = s.column.temperatures();
         for (std::size_t n = 0; n < temperatures.size(); ++n) {
-          const double per_kg = advance(*params_.recipe, s.cure[n], temperatures[n], dt);
+          const double per_kg = advance(s.recipe, s.cure[n], temperatures[n], dt);
           source[n] = params_.foam.density * per_kg / dt;  // W/m^3
         }
         reaction_heat = {source.data(), temperatures.size()};

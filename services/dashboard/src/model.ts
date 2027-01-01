@@ -12,6 +12,12 @@ export interface Setpoints {
   belt_c: number[];
 }
 
+/** A foam formulation, by the name the gateway uses. */
+export type Foam = "none" | "pur" | "pir";
+
+/** How a foam is written on the page. */
+export const FOAM_NAME: Record<Foam, string> = { none: "no foam chemistry", pur: "PUR", pir: "PIR" };
+
 /** What the controller has last written to the plant. */
 export interface Commands {
   line_speed_m_s: number;
@@ -47,6 +53,10 @@ export interface Sample {
   worst_lateness_ms: number;
   commands: Commands;
   setpoints: Setpoints | null;
+  /** The foam that was chosen, the one being laid, and the one leaving the press. */
+  foam_selected: Foam;
+  foam_laydown: Foam;
+  foam_press_exit: Foam;
 }
 
 /** Whether the gateway reaches the plant. */
@@ -96,6 +106,14 @@ function boolean(from: Json, key: string): boolean {
   const value = from[key];
   if (typeof value !== "boolean") {
     throw new Error(`${key} is not true or false`);
+  }
+  return value;
+}
+
+function foam(from: Json, key: string): Foam {
+  const value = from[key];
+  if (value !== "none" && value !== "pur" && value !== "pir") {
+    throw new Error(`${key} is not a foam this page knows`);
   }
   return value;
 }
@@ -156,6 +174,9 @@ export function parseSample(value: unknown): Sample {
       comm_timeout_s: number(commands, "comm_timeout_s"),
     },
     setpoints: from["setpoints"] == null ? null : parseSetpoints(from["setpoints"]),
+    foam_selected: foam(from, "foam_selected"),
+    foam_laydown: foam(from, "foam_laydown"),
+    foam_press_exit: foam(from, "foam_press_exit"),
   };
 }
 
@@ -512,4 +533,23 @@ export function heating(sample: Sample, zone: number): number {
 /** Seconds a panel spends between the belts at this speed, or null at standstill. */
 export function pressTime(lineSpeedMPerS: number): number | null {
   return lineSpeedMPerS > 0 ? PRESS_M / lineSpeedMPerS : null;
+}
+
+/**
+ * What the foam on the line is doing, in words, or "" when there is nothing
+ * to say. After a change the press holds two foams for one pass: the old one
+ * ahead, the new one behind it.
+ */
+export function foamNote(sample: Sample): string {
+  if (sample.foam_laydown === "none") {
+    return "This plant runs without foam chemistry.";
+  }
+  if (sample.foam_laydown !== sample.foam_press_exit) {
+    const pass = pressTime(sample.line_speed_m_s);
+    return (
+      `${FOAM_NAME[sample.foam_laydown]} is laid, ${FOAM_NAME[sample.foam_press_exit]} still leaves the press` +
+      (pass === null ? "." : `: a pass takes ${clock(pass)} min.`)
+    );
+  }
+  return "";
 }

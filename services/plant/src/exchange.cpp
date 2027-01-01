@@ -16,8 +16,15 @@ bool is_command(std::size_t address) {
          address < reg::holding::kPressHeater + reg::kPressZones;
 }
 
-bool value_allowed(std::uint16_t address, std::uint16_t value) {
+bool value_allowed(std::uint16_t address, std::uint16_t value, bool foam_selectable) {
   using namespace reg::holding;
+  if (address == kFoam) {
+    // Without foam chemistry there is nothing to choose from. Writing back
+    // the 0 that was read is allowed, so a block write over the register
+    // still works.
+    return foam_selectable ? value == reg::kFoamPur || value == reg::kFoamPir
+                           : value == reg::kFoamNone;
+  }
   if (address == kOvenHeater ||
       (address >= kPressHeater && address < kPressHeater + reg::kPressZones)) {
     return value <= 10000;
@@ -28,8 +35,9 @@ bool value_allowed(std::uint16_t address, std::uint16_t value) {
 
 }  // namespace
 
-Exchange::Exchange() {
+Exchange::Exchange(std::uint16_t foam) : foam_selectable_{foam != reg::kFoamNone} {
   holding_[reg::holding::kTimeScale] = 100;  // real time
+  holding_[reg::holding::kFoam] = foam;
   input_[reg::input::kMapVersion] = reg::kMapVersion;
 }
 
@@ -51,7 +59,7 @@ Exchange::WriteResult Exchange::write_holding(std::uint16_t address,
                                               std::span<const std::uint16_t> values) {
   if (!in_range(address, values.size(), holding_.size())) return WriteResult::BadAddress;
   for (std::size_t i = 0; i < values.size(); ++i) {
-    if (!value_allowed(static_cast<std::uint16_t>(address + i), values[i])) {
+    if (!value_allowed(static_cast<std::uint16_t>(address + i), values[i], foam_selectable_)) {
       return WriteResult::BadValue;
     }
   }

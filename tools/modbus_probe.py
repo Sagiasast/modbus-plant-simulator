@@ -26,9 +26,11 @@ HOLDING = {
     "setpoint_line_speed": 9,
     "setpoint_oven": 10,
     "setpoint_belt": 11,  # three registers
+    "foam": 14,  # 1: PUR, 2: PIR
 }
-HOLDING_COUNT = 14
-INPUT_COUNT = 27
+HOLDING_COUNT = 15
+INPUT_COUNT = 29
+FOAM = {0: "none", 1: "pur", 2: "pir"}
 
 
 class ModbusError(Exception):
@@ -117,6 +119,8 @@ def decode(raw: list[int]) -> dict[str, object]:
         "produced_m": word32(23) / 100.0,
         "overruns": raw[25],
         "worst_lateness_ms": raw[26] / 10.0,
+        "foam_laydown": FOAM.get(raw[27], raw[27]),
+        "foam_press_exit": FOAM.get(raw[28], raw[28]),
     }
 
 

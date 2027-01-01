@@ -10,12 +10,12 @@
 package registers
 
 // MapVersion is the version of this register map.
-const MapVersion = 2
+const MapVersion = 3
 
 // PressZones is the number of press zones the map has room for.
 const PressZones = 3
 
-// Holding registers: commands, settings and setpoints. Function codes 03, 06
+// Holding registers: commands, settings and the recipe. Function codes 03, 06
 // and 16.
 
 // HoldingLineSpeed [mm/s]: Line speed command. The plant clamps it to its maximum.
@@ -48,8 +48,11 @@ const HoldingSetpointOven = 10
 // HoldingSetpointBelt [0.01 K]: Belt temperature of each press zone the controller is asked to hold. 0: not set yet. First of 3 registers.
 const HoldingSetpointBelt = 11
 
+// HoldingFoam [-]: Foam that is laid from now on. 1: PUR. 2: PIR. What is already in the press keeps its own. Reads 0 on a plant started without foam chemistry, which refuses 1 and 2.
+const HoldingFoam = 14
+
 // HoldingCount is the number of holding registers.
-const HoldingCount = 14
+const HoldingCount = 15
 
 // Input registers: measurements. Function code 04.
 
@@ -113,8 +116,14 @@ const InputOverruns = 25
 // InputWorstLateness [0.1 ms]: Largest lateness of a step so far.
 const InputWorstLateness = 26
 
+// InputFoamLaydown [-]: Foam that is being laid. 0: none. 1: PUR. 2: PIR.
+const InputFoamLaydown = 27
+
+// InputFoamPressExit [-]: Foam of the panel at the press exit, same values. After a change it follows `foam_laydown` one pass through the press later.
+const InputFoamPressExit = 28
+
 // InputCount is the number of input registers.
-const InputCount = 27
+const InputCount = 29
 
 // Scales: register = value * scale.
 
@@ -157,3 +166,12 @@ const ModeFreeRunning = 0
 
 // ModeLockstep is the run mode that only runs granted steps.
 const ModeLockstep = 1
+
+// FoamNone is the foam code of a plant without foam chemistry, and of bare sheets.
+const FoamNone = 0
+
+// FoamPur is the foam code of the PUR formulation.
+const FoamPur = 1
+
+// FoamPir is the foam code of the PIR formulation.
+const FoamPir = 2

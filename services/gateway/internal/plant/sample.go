@@ -42,6 +42,45 @@ type Sample struct {
 	Commands        Commands                      `json:"commands"`
 	// What the controller is asked to hold. null until somebody has set them.
 	Setpoints *Setpoints `json:"setpoints"`
+	// The foam that was chosen, the one that is being laid, and the one of
+	// the panel at the press exit. After a change the three differ for one
+	// pass through the press.
+	FoamSelected  Foam `json:"foam_selected"`
+	FoamLaydown   Foam `json:"foam_laydown"`
+	FoamPressExit Foam `json:"foam_press_exit"`
+}
+
+// Foam is a foam formulation, by the name the API uses for it.
+type Foam string
+
+const (
+	FoamNone Foam = "none" // a plant without foam chemistry
+	FoamPur  Foam = "pur"
+	FoamPir  Foam = "pir"
+)
+
+// Register returns the value of the foam register for a foam that can be
+// chosen. FoamNone cannot: it is what a plant without chemistry reports.
+func (f Foam) Register() (uint16, error) {
+	switch f {
+	case FoamPur:
+		return registers.FoamPur, nil
+	case FoamPir:
+		return registers.FoamPir, nil
+	}
+	return 0, fmt.Errorf("foam must be %q or %q", FoamPur, FoamPir)
+}
+
+func foamFromRegister(raw uint16) (Foam, error) {
+	switch raw {
+	case registers.FoamNone:
+		return FoamNone, nil
+	case registers.FoamPur:
+		return FoamPur, nil
+	case registers.FoamPir:
+		return FoamPir, nil
+	}
+	return "", fmt.Errorf("plant: foam %d is not in the register map", raw)
 }
 
 // Setpoints are the recipe of the line. The plant keeps them in holding
@@ -145,6 +184,13 @@ func Decode(input, holding []uint16, at time.Time) (Sample, error) {
 		return Sample{}, fmt.Errorf("plant: register map version %d, this gateway speaks version %d",
 			input[registers.InputMapVersion], registers.MapVersion)
 	}
+	var foam [3]Foam
+	for i, raw := range []uint16{holding[registers.HoldingFoam], input[registers.InputFoamLaydown], input[registers.InputFoamPressExit]} {
+		var err error
+		if foam[i], err = foamFromRegister(raw); err != nil {
+			return Sample{}, err
+		}
+	}
 	status := input[registers.InputStatus]
 	s := Sample{
 		WallTime:        at,
@@ -175,6 +221,9 @@ func Decode(input, holding []uint16, at time.Time) (Sample, error) {
 		},
 		Setpoints: SetpointsFromRegisters(
 			holding[registers.HoldingSetpointLineSpeed : registers.HoldingSetpointLineSpeed+2+registers.PressZones]),
+		FoamSelected:  foam[0],
+		FoamLaydown:   foam[1],
+		FoamPressExit: foam[2],
 	}
 	for z := 0; z < registers.PressZones; z++ {
 		s.Belt[z] = celsius(input[registers.InputBeltTemperature+z])

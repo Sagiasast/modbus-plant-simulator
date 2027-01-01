@@ -251,6 +251,76 @@ TEST(Runner, ProductMeasurementsAppearOnceFoamReachesThePressExit) {
   EXPECT_NEAR(input32(rig.exchange, reg::input::kProducedLength), 5000U, 50U);  // cm
 }
 
+// ---- the foam ------------------------------------------------------------------
+
+// A plant started with PUR, as plant_server builds it.
+struct FoamRig {
+  static LineParams params() {
+    LineParams p = LineParams::reference();
+    p.recipe_id = reg::kFoamPur;
+    return p;
+  }
+  PanelLine line{params()};
+  Exchange exchange{reg::kFoamPur};
+  FakeClock clock;
+  Runner runner{line, exchange, clock, 0.1};
+};
+
+TEST(Runner, EveryFoamOfTheRegisterIsAFormulation) {
+  EXPECT_TRUE(panel::foam_recipe(reg::kFoamPur).has_value());
+  EXPECT_TRUE(panel::foam_recipe(reg::kFoamPir).has_value());
+  EXPECT_FALSE(panel::foam_recipe(reg::kFoamNone).has_value());
+  EXPECT_FALSE(panel::foam_recipe(3).has_value());
+  EXPECT_GT(panel::foam_recipe(reg::kFoamPir)->index(),
+            panel::foam_recipe(reg::kFoamPur)->index());
+}
+
+TEST(Runner, ReportsTheFoamItStartedWith) {
+  FoamRig rig;
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamLaydown), reg::kFoamPur);
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamPressExit), reg::kFoamPur);
+}
+
+TEST(Runner, ANewFoamIsLaidAtOnceAndLeavesThePressOnePassLater) {
+  FoamRig rig;
+  write(rig.exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(rig.exchange, reg::holding::kLineSpeed, 100);  // 6 m/min: 240 s through the press
+  write(rig.exchange, reg::holding::kStepGrant, 3000);
+  drain(rig.runner);
+
+  write(rig.exchange, reg::holding::kFoam, reg::kFoamPir);
+  write(rig.exchange, reg::holding::kStepGrant, 1);
+  drain(rig.runner);
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamLaydown), reg::kFoamPir);
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamPressExit), reg::kFoamPur);
+
+  write(rig.exchange, reg::holding::kStepGrant, 2200);  // 220 s: not there yet
+  drain(rig.runner);
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamPressExit), reg::kFoamPur);
+  const std::uint16_t core_pur = input(rig.exchange, reg::input::kCorePressExit);
+
+  write(rig.exchange, reg::holding::kStepGrant, 400);  // 260 s in all
+  drain(rig.runner);
+  EXPECT_EQ(input(rig.exchange, reg::input::kFoamPressExit), reg::kFoamPir);
+  // And it is the other foam that arrives: PIR leaves the press hotter.
+  EXPECT_GT(input(rig.exchange, reg::input::kCorePressExit), core_pur + 1000);  // 10 K
+}
+
+TEST(Runner, APlantWithoutFoamChemistryReportsNoFoam) {
+  LineParams p = LineParams::reference();
+  p.recipe.reset();
+  PanelLine line{p};
+  Exchange exchange;
+  FakeClock clock;
+  Runner runner{line, exchange, clock, 0.1};
+  write(exchange, reg::holding::kRunMode, reg::kModeLockstep);
+  write(exchange, reg::holding::kLineSpeed, 100);
+  write(exchange, reg::holding::kStepGrant, 100);
+  drain(runner);
+  EXPECT_EQ(input(exchange, reg::input::kFoamLaydown), reg::kFoamNone);
+  EXPECT_EQ(input(exchange, reg::input::kFoamPressExit), reg::kFoamNone);
+}
+
 // ---- communication timeout ----------------------------------------------------
 
 TEST(Runner, HeatersDropOutWhenTheControllerGoesQuiet) {

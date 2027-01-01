@@ -393,7 +393,8 @@ main {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
@@ -656,7 +657,8 @@ button.primary {
   gap: 6px;
 }
 
-.panel input {
+.panel input,
+.panel select {
   width: 96px;
   margin-left: auto;
   padding: 5px 8px;
@@ -665,6 +667,14 @@ button.primary {
   background: var(--surface);
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.panel select {
+  text-align: left;
+}
+
+.hint[hidden] {
+  display: none;
 }
 
 .actions {

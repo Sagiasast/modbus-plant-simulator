@@ -91,14 +91,17 @@ Options parse(int argc, char** argv) {
 panel::LineParams line_params(const Options& o) {
   panel::LineParams p = panel::LineParams::reference();
   if (o.recipe == "pur") {
-    p.recipe = panel::Recipe::pur();
+    p.recipe_id = panel::reg::kFoamPur;
   } else if (o.recipe == "pir") {
-    p.recipe = panel::Recipe::pir();
+    p.recipe_id = panel::reg::kFoamPir;
   } else if (o.recipe == "none") {
-    p.recipe.reset();
+    p.recipe_id = panel::reg::kFoamNone;
   } else {
     throw std::invalid_argument{"--recipe must be pur, pir or none"};
   }
+  // The foam the line starts with. A client can change it while the line
+  // runs, through the `foam` register, unless the plant has no chemistry.
+  p.recipe = panel::foam_recipe(p.recipe_id);
   return p;
 }
 
@@ -106,7 +109,7 @@ int serve(const Options& o) {
   using namespace panel;
 
   PanelLine line{line_params(o)};
-  Exchange exchange;
+  Exchange exchange{line.recipe_id()};
   // Start-up settings are ordinary register writes, so a client can read and
   // change them like any other.
   const std::uint16_t settings[] = {

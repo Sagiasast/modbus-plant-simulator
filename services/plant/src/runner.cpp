@@ -10,8 +10,19 @@ Clock::time_point SteadyClock::now() { return std::chrono::steady_clock::now(); 
 
 void SteadyClock::sleep_until(time_point deadline) { std::this_thread::sleep_until(deadline); }
 
+std::optional<Recipe> foam_recipe(std::uint16_t code) {
+  switch (code) {
+    case reg::kFoamPur:
+      return Recipe::pur();
+    case reg::kFoamPir:
+      return Recipe::pir();
+    default:
+      return std::nullopt;
+  }
+}
+
 Runner::Runner(PanelLine& line, Exchange& exchange, Clock& clock, double step)
-    : line_{line}, exchange_{exchange}, clock_{clock}, step_{step} {
+    : line_{line}, exchange_{exchange}, clock_{clock}, step_{step}, foam_{line.recipe_id()} {
   if (!(step > 0.0)) throw std::invalid_argument{"Runner: the step must be positive"};
   if (line.press_zone_count() > reg::kPressZones) {
     throw std::invalid_argument{"Runner: the register map has room for three press zones"};
@@ -40,6 +51,16 @@ void Runner::apply(const Exchange::HoldingImage& holding, std::uint64_t commands
   const double timeout = decode(holding[holding::kCommTimeout], kTimeoutScale);
   stats_.comm_timeout = timeout > 0.0 && line_.time() - last_command_time_ > timeout;
   const double enable = stats_.comm_timeout ? 0.0 : 1.0;
+
+  // The foam head. A change takes effect with the next cross-section that
+  // reaches it; the panel already in the press is not touched. A line
+  // without foam chemistry has nothing to change to, and its register is 0.
+  if (holding[holding::kFoam] != foam_ && line_.params().recipe) {
+    if (const std::optional<Recipe> recipe = foam_recipe(holding[holding::kFoam])) {
+      foam_ = holding[holding::kFoam];
+      line_.set_recipe(*recipe, foam_);
+    }
+  }
 
   line_.set_line_speed(decode(holding[holding::kLineSpeed], kSpeedScale));
   line_.set_oven_heater(enable * decode(holding[holding::kOvenHeater], kFractionScale));
@@ -75,6 +96,8 @@ void Runner::publish(bool lockstep) {
   image[input::kCorePressExit] = encode(exit.core, kTemperatureScale);
   image[input::kCureMinPressExit] = encode(exit.cure_min, kFractionScale);
   image[input::kCureCorePressExit] = encode(exit.cure_core, kFractionScale);
+  image[input::kFoamLaydown] = line_.recipe_id();
+  image[input::kFoamPressExit] = exit.recipe_id;
 
   image[input::kLineSpeed] = encode(line_.line_speed(), kSpeedScale);
   encode32(line_.produced_length(), kLengthScale, image[input::kProducedLength],

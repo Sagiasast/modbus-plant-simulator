@@ -5,8 +5,8 @@
 
 namespace panel::reg {
 
-const std::array<RegisterInfo, 10>& holding_map() noexcept {
-  static constexpr std::array<RegisterInfo, 10> map{{
+const std::array<RegisterInfo, 11>& holding_map() noexcept {
+  static constexpr std::array<RegisterInfo, 11> map{{
       {holding::kLineSpeed, 1, "line_speed", "mm/s",
        "Line speed command. The plant clamps it to its maximum."},
       {holding::kOvenHeater, 1, "oven_heater", "0.01 %", "Oven heater command, 0 to 10000."},
@@ -27,12 +27,15 @@ const std::array<RegisterInfo, 10>& holding_map() noexcept {
        "Oven temperature the controller is asked to hold. 0: not set yet."},
       {holding::kSetpointBelt, kPressZones, "setpoint_belt[0..2]", "0.01 K",
        "Belt temperature of each press zone the controller is asked to hold. 0: not set yet."},
+      {holding::kFoam, 1, "foam", "-",
+       "Foam that is laid from now on. 1: PUR. 2: PIR. What is already in the press keeps its "
+       "own. Reads 0 on a plant started without foam chemistry, which refuses 1 and 2."},
   }};
   return map;
 }
 
-const std::array<RegisterInfo, 20>& input_map() noexcept {
-  static constexpr std::array<RegisterInfo, 20> map{{
+const std::array<RegisterInfo, 22>& input_map() noexcept {
+  static constexpr std::array<RegisterInfo, 22> map{{
       {input::kMapVersion, 1, "map_version", "-", "Version of this register map."},
       {input::kStatus, 1, "status", "bits",
        "Bit 0: lockstep mode. Bit 1: communication timeout, heaters forced off."},
@@ -67,6 +70,11 @@ const std::array<RegisterInfo, 20>& input_map() noexcept {
       {input::kOverruns, 1, "overruns", "steps",
        "Steps that finished after their deadline (free-running mode)."},
       {input::kWorstLateness, 1, "worst_lateness", "0.1 ms", "Largest lateness of a step so far."},
+      {input::kFoamLaydown, 1, "foam_laydown", "-",
+       "Foam that is being laid. 0: none. 1: PUR. 2: PIR."},
+      {input::kFoamPressExit, 1, "foam_press_exit", "-",
+       "Foam of the panel at the press exit, same values. After a change it follows "
+       "`foam_laydown` one pass through the press later."},
   }};
   return map;
 }
@@ -130,7 +138,7 @@ void print_markdown(std::ostream& out) {
          "- A 32-bit value takes two registers, high word first.\n"
          "- Temperatures are absolute. 0.01 K reaches 655.35 K, far above anything on the line.\n"
          "- Addresses are zero-based, as they appear in the protocol.\n\n"
-         "## Holding registers: commands, settings and setpoints\n\n"
+         "## Holding registers: commands, settings and the recipe\n\n"
          "Read with function code 03, written with 06 or 16. A write of a value outside the\n"
          "stated range is refused with exception 03 and changes nothing.\n\n"
          "- Registers 0 to 4 are the commands. The controller writes them every cycle, and\n"
@@ -138,7 +146,10 @@ void print_markdown(std::ostream& out) {
          "- Registers 5 to 8 are settings of the plant service.\n"
          "- Registers 9 to 13 are the setpoints. The plant does not use them. It keeps them\n"
          "  for the controller, which reads them every cycle, so they can be changed while\n"
-         "  the controller runs. Writing them is not a sign of life.\n\n";
+         "  the controller runs. Writing them is not a sign of life.\n"
+         "- Register 14 is the foam. Together with the setpoints it is the recipe of the line,\n"
+         "  what its operator chooses. The plant acts on it itself: it is its foam head that\n"
+         "  lays the foam. Writing it is not a sign of life either.\n\n";
   print_table(out, holding_map());
   out << "\n## Input registers: measurements\n\n"
          "Read with function code 04. One read returns values from the same simulation step.\n\n";
@@ -172,7 +183,7 @@ void print_go(std::ostream& out) {
          "const PressZones = "
       << kPressZones
       << "\n\n"
-         "// Holding registers: commands, settings and setpoints. Function codes 03, 06\n"
+         "// Holding registers: commands, settings and the recipe. Function codes 03, 06\n"
          "// and 16.\n\n";
   print_go_addresses(out, "Holding", holding_map());
   out << "// HoldingCount is the number of holding registers.\nconst HoldingCount = "
@@ -203,7 +214,13 @@ void print_go(std::ostream& out) {
       << kModeFreeRunning
       << "\n\n"
          "// ModeLockstep is the run mode that only runs granted steps.\nconst ModeLockstep = "
-      << kModeLockstep << "\n";
+      << kModeLockstep
+      << "\n\n"
+         "// FoamNone is the foam code of a plant without foam chemistry, and of bare sheets.\n"
+         "const FoamNone = "
+      << kFoamNone << "\n\n// FoamPur is the foam code of the PUR formulation.\nconst FoamPur = "
+      << kFoamPur << "\n\n// FoamPir is the foam code of the PIR formulation.\nconst FoamPir = "
+      << kFoamPir << "\n";
 }
 
 }  // namespace panel::reg

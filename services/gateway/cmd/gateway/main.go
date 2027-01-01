@@ -4,8 +4,9 @@
 // It reads the plant over Modbus TCP, keeps the recent history, and serves it
 // as REST and WebSocket to the dashboard and the test scenarios. It can serve
 // the dashboard's files too, so that one address is the whole system. The only
-// thing it writes to the plant are the setpoints, which the plant keeps for
-// the controller. It never writes a command and never grants a step. To
+// thing it writes to the plant is the recipe of the line: the setpoints, which
+// the plant keeps for the controller, and the foam. It never writes a command
+// and never grants a step. To
 // inject a fault it runs a proxy that the controller connects through, and
 // breaks that link on request.
 package main
@@ -79,6 +80,20 @@ func run(logger *log.Logger, plantAddr, listen, proxyAddr, csvPath, webDir strin
 		}
 		server.WebDir = webDir
 		logger.Printf("dashboard from %s", webDir)
+	}
+
+	// The same for the foam: its own connection, and that one register.
+	server.SetFoam = func(foam plant.Foam) error {
+		value, err := foam.Register()
+		if err != nil {
+			return err
+		}
+		client, err := modbus.DialWriter(plantAddr, 2*time.Second, registers.HoldingFoam, 1)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return client.WriteHolding(registers.HoldingFoam, []uint16{value})
 	}
 
 	var recorder *telemetry.Recorder

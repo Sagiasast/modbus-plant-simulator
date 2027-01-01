@@ -127,7 +127,11 @@ TEST(Modbus, RefusesAddressesOutsideTheMap) {
   EXPECT_EQ(ask(exchange, frame(1, 1, {0x04, 0x00, last, 0x00, 0x01})).size(), 11U);
   expect_exception(ask(exchange, frame(1, 1, {0x04, 0x00, last, 0x00, 0x02})), 0x04,
                    modbus::Exception::IllegalDataAddress);
-  expect_exception(ask(exchange, frame(1, 1, {0x03, 0x00, 0x0E, 0x00, 0x01})), 0x03,
+  const auto past = static_cast<std::uint8_t>(reg::holding::kCount);
+  EXPECT_EQ(ask(exchange, frame(1, 1, {0x03, 0x00, static_cast<std::uint8_t>(past - 1), 0x00, 0x01}))
+                .size(),
+            11U);
+  expect_exception(ask(exchange, frame(1, 1, {0x03, 0x00, past, 0x00, 0x01})), 0x03,
                    modbus::Exception::IllegalDataAddress);
   expect_exception(ask(exchange, frame(1, 1, {0x06, 0xFF, 0xFF, 0x00, 0x01})), 0x06,
                    modbus::Exception::IllegalDataAddress);
@@ -213,6 +217,48 @@ TEST(Exchange, OnlyAcceptedCommandWritesCountAsCommands) {
   EXPECT_EQ(fetched.holding[reg::holding::kSetpointOven], 33315);
   EXPECT_EQ(fetched.holding[reg::holding::kSetpointBelt], 32815);
   EXPECT_EQ(fetched.holding[reg::holding::kSetpointBelt + 2], 33315);
+}
+
+TEST(Exchange, TheFoamIsOneOfTheFormulationsThePlantHas) {
+  Exchange exchange{reg::kFoamPur};
+  EXPECT_EQ(exchange.fetch().holding[reg::holding::kFoam], reg::kFoamPur);
+
+  ask(exchange, frame(1, 1, {0x06, 0x00, 0x0E, 0x00, 0x02}));  // PIR
+  Exchange::Fetched fetched = exchange.fetch();
+  EXPECT_EQ(fetched.holding[reg::holding::kFoam], reg::kFoamPir);
+  // The operator chose it, not the controller: no sign of life.
+  EXPECT_EQ(fetched.commands, 0U);
+
+  // No foam at all and a foam that does not exist are refused.
+  expect_exception(ask(exchange, frame(2, 1, {0x06, 0x00, 0x0E, 0x00, 0x00})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  expect_exception(ask(exchange, frame(3, 1, {0x06, 0x00, 0x0E, 0x00, 0x03})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  // So is the whole recipe in one write if its foam is wrong: nothing changes.
+  expect_exception(ask(exchange, frame(4, 1, {0x10, 0x00, 0x09, 0x00, 0x06, 0x0C, 0x00, 0x64, 0x82,
+                                              0x23, 0x80, 0x2F, 0x82, 0x23, 0x82, 0x23, 0x00, 0x07})),
+                   0x10, modbus::Exception::IllegalDataValue);
+  fetched = exchange.fetch();
+  EXPECT_EQ(fetched.holding[reg::holding::kFoam], reg::kFoamPir);
+  EXPECT_EQ(fetched.holding[reg::holding::kSetpointOven], 0);
+
+  // Setpoints and foam together are the recipe of the line.
+  ask(exchange, frame(5, 1, {0x10, 0x00, 0x09, 0x00, 0x06, 0x0C, 0x00, 0x64, 0x82, 0x23, 0x80, 0x2F,
+                             0x82, 0x23, 0x82, 0x23, 0x00, 0x01}));
+  fetched = exchange.fetch();
+  EXPECT_EQ(fetched.holding[reg::holding::kFoam], reg::kFoamPur);
+  EXPECT_EQ(fetched.holding[reg::holding::kSetpointOven], 33315);
+}
+
+TEST(Exchange, APlantWithoutFoamChemistryHasNoFoamToChoose) {
+  Exchange exchange;  // no chemistry
+  EXPECT_EQ(exchange.fetch().holding[reg::holding::kFoam], reg::kFoamNone);
+  expect_exception(ask(exchange, frame(1, 1, {0x06, 0x00, 0x0E, 0x00, 0x01})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  expect_exception(ask(exchange, frame(2, 1, {0x06, 0x00, 0x0E, 0x00, 0x02})), 0x06,
+                   modbus::Exception::IllegalDataValue);
+  // Writing back the 0 that was read changes nothing and is accepted.
+  EXPECT_EQ(ask(exchange, frame(3, 1, {0x06, 0x00, 0x0E, 0x00, 0x00})).size(), 12U);
 }
 
 }  // namespace

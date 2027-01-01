@@ -172,6 +172,10 @@ class Gateway:
         """A new recipe for the running line: m/s and degrees Celsius."""
         return self.put("/api/setpoints", {"line_speed_m_s": line_speed, "oven_c": oven, "belt_c": belts})
 
+    def set_foam(self, foam: str) -> dict:
+        """Choose the foam the plant lays from now on: "pur" or "pir"."""
+        return self.put("/api/foam", {"foam": foam})
+
 
 def eventually(condition, what: str, timeout: float = 30.0):
     """Wait for something another process brings about. Returns its value."""

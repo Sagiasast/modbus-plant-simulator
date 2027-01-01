@@ -37,7 +37,10 @@ class Exchange {
     std::uint64_t writes;    ///< count of accepted writes so far
   };
 
-  Exchange();
+  /// @param foam what the `foam` register holds at the start: the foam the
+  ///   line was built with. With kFoamNone the plant has no foam chemistry,
+  ///   the register stays 0 and refuses every foam.
+  explicit Exchange(std::uint16_t foam = reg::kFoamNone);
 
   // ---- network side ------------------------------------------------------
   /// Copy registers out. False if the range is not inside the map.
@@ -63,6 +66,7 @@ class Exchange {
   std::uint32_t granted_ = 0;
   std::uint64_t commands_ = 0;
   std::uint64_t writes_ = 0;
+  bool foam_selectable_;
 };
 
 }  // namespace panel

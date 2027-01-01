@@ -44,6 +44,17 @@ pure client. That matters for step 5, where the controller is the master on an
 RS485 bus and could not be reached by anyone. On a real line they would sit in
 the PLC; here the plant plays the part of its register store.
 
+**The foam is the other half of the recipe.** Holding register 14, new in
+register map version 3: 1 for PUR, 2 for PIR. Unlike the setpoints, the plant
+acts on it itself, because the foam head is part of the plant. The model keeps
+the formulation with every cross-section, so a change travels with the
+product: input registers 27 and 28 report the foam that is laid and the foam
+at the press exit, and they differ for one pass through the press. A plant
+started with `--recipe none` has no chemistry, reports 0 and refuses both
+foams. Like a setpoint, a foam write is no sign of life. The controller does
+not read the foam yet: the setpoints stay as they are across a change, and
+choosing them to suit the foam is part of the cure-target step.
+
 - The controller reads them before every cycle. New ones take effect with the
   next cycle and the integrators keep their state, so a loop that is holding
   its temperature is not disturbed by a change somewhere else.
@@ -145,6 +156,12 @@ gives the same registers as one without it.
 oven and all three belts, checks them, and writes the five registers in one
 request, so the controller never sees half a recipe. The answer is what was
 written; the controller takes it over with its next cycle.
+
+**The foam has a request of its own.** `PUT /api/foam` takes `pur` or `pir`
+by name and writes the one register through a client that can write nothing
+else. It is kept apart from the setpoints so that `PUT /api/setpoints` means
+what it meant before, and because the two are taken up by different parts of
+the line: the setpoints by the controller, the foam by the plant.
 
 **Faults are injected on the controller's own connection.** The controller is
 pointed at the proxy instead of the plant. "cut" closes the forwarded

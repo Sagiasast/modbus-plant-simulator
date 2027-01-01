@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 #include "panel/exchange.hpp"
 #include "panel/line.hpp"
@@ -27,6 +28,9 @@ class SteadyClock final : public Clock {
   [[nodiscard]] time_point now() override;
   void sleep_until(time_point deadline) override;
 };
+
+/// The foam formulation a register value stands for, if any.
+[[nodiscard]] std::optional<Recipe> foam_recipe(std::uint16_t code);
 
 struct RunnerStats {
   std::uint64_t steps = 0;
@@ -88,6 +92,7 @@ class Runner {
   std::uint64_t seen_writes_ = 0;
   std::uint64_t seen_commands_ = 0;
   double last_command_time_ = 0.0;  ///< simulated time of the last command write
+  std::uint16_t foam_;              ///< the foam register as last acted on
   RunnerStats stats_;
 };
 

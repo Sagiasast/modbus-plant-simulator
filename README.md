@@ -123,8 +123,14 @@ thermostats built in and needs no controller.
   below 1 kW, and with the PIR recipe the last zone drifts above its setpoint
   with the heater off: it would need cooling.
 
-Run the PIR foam with `--recipe pir`, or the conduction-only model with
-`--recipe none`.
+Start with the PIR foam with `--recipe pir`, or with the conduction-only model
+with `--recipe none`.
+
+**The foam can be changed while the line runs.** Every cross-section keeps the
+formulation it was laid with and goes on reacting by it. After a change from
+PUR to PIR the foam head lays PIR at once, and for one pass through the press,
+4 minutes at 6 m/min, the press holds both: PUR ahead, PIR behind it. The
+first PUR panels leave as they would have without the change.
 
 ## The plant service
 
@@ -219,16 +225,19 @@ in memory, and serves it over HTTP on port 8080.
 | `PUT /api/fault` | Set it: `{"mode":"none"}`, `{"mode":"cut"}` or `{"mode":"delay","delay_ms":500}` |
 | `GET /api/setpoints` | The setpoints the plant holds |
 | `PUT /api/setpoints` | A new recipe: `{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[55,60,60]}` |
+| `GET /api/foam` | The foam that was chosen, the one being laid and the one leaving the press |
+| `PUT /api/foam` | Another foam from now on: `{"foam":"pur"}` or `{"foam":"pir"}` |
 | `GET /healthz` | The gateway is up |
 
 A sample is every measurement and command in engineering units: degrees
 Celsius, kW, heater commands and cure as fractions.
 
 - **It never commands the plant.** The only registers it can write are the
-  five setpoints, and its Modbus client refuses any other address before a
-  byte is sent. A command write would look like a live controller to the
-  plant's timeout, and a step grant would break a lockstep run. Setpoints are
-  neither: the plant only keeps them for the controller.
+  recipe of the line, which is what an operator chooses: the five setpoints
+  and the foam. Each has a Modbus client of its own that refuses any other
+  address before a byte is sent. A command write would look like a live
+  controller to the plant's timeout, and a step grant would break a lockstep
+  run. The recipe is neither.
 - **Faults happen on the real path.** The controller connects to the plant
   through a proxy in the gateway, on port 1503. Cutting or delaying that link
   makes the real failure happen: the plant's timeout and the controller's
@@ -254,6 +263,7 @@ K-th sample, ending at the newest: a long history for a chart.
 ./build-controller/controller --port 1503 &      # through the gateway's proxy
 curl localhost:8080/api/state
 curl -X PUT -d '{"line_speed_m_s":0.1,"oven_c":60,"belt_c":[60,65,65]}' localhost:8080/api/setpoints
+curl -X PUT -d '{"foam":"pir"}' localhost:8080/api/foam      # PIR from now on
 curl -X PUT -d '{"mode":"cut"}' localhost:8080/api/fault     # heaters drop after 5 s
 curl -X PUT -d '{"mode":"none"}' localhost:8080/api/fault    # the controller comes back
 ```
@@ -274,8 +284,10 @@ files that the gateway serves, and it uses nothing but the gateway's API.
   temperatures with their setpoints, cure at the press exit, and heaters.
   They show the values under the pointer, can be read with the arrow keys,
   and each opens as a table.
-- **Setpoints**: a form that writes the whole recipe. It shows what the plant
-  stored, which for the line speed is in steps of 0.06 m/min.
+- **Setpoints**: a form that writes the whole recipe, the foam (PUR or PIR)
+  included. It shows what the plant stored, which for the line speed is in
+  steps of 0.06 m/min. After a change of foam the drawing names the foam at
+  the foam head and the one at the press exit, which differ for one pass.
 - **Fault on the controller's link**: none, cut or delay.
 
 It is written in TypeScript with no framework and no library at run time: the
@@ -338,6 +350,7 @@ open http://localhost:8080                       # the dashboard
 curl localhost:8080/api/state
 
 TIME_SCALE=10 docker compose up                  # the line at ten times real time
+RECIPE=pir docker compose up                     # start with the PIR foam
 ```
 
 ## What the tests check
@@ -357,11 +370,13 @@ TIME_SCALE=10 docker compose up                  # the line at ten times real ti
 | Line, first law | equipment and product budgets close to 1e-9, reaction heat included |
 | Line, determinism | two runs give bit-identical states |
 | Line, real time | `step()` makes zero heap allocations |
+| Line, foam change | the new foam travels with the product, the old one in the press reacts on unchanged, the energy budgets still close |
 | Registers | scaling, saturation, word order; the generated document matches the code |
 | Modbus protocol | byte-exact responses, every exception path, refused writes change nothing |
 | Runner, schedule | exact deadlines with an injected clock: no drift, overruns, re-anchoring |
 | Runner, lockstep | exactly the granted steps; the same script gives identical registers |
 | Runner, timeout | heaters drop out when requests stop and return with the next one |
+| Runner, foam | a new foam is laid at once and reaches the press exit one pass later; a plant without chemistry has none to choose |
 | Server | real TCP: split and merged frames, garbage, vanishing clients, client limit |
 | Service, real time | loop and protocol handler make zero heap allocations |
 | PI loop | proportional and integral action, output limits, no wind-up at either limit |
@@ -390,6 +405,7 @@ TIME_SCALE=10 docker compose up                  # the line at ten times real ti
 | Scenario, link cut | the gateway cuts the link, the plant drops its heaters, the controller reconnects |
 | Scenario, recipe in production | new setpoints through the gateway are followed without a restart, the oven loop is not disturbed |
 | Scenario, recipe of the line | setpoints survive a controller restart, are no sign of life, impossible ones are refused |
+| Scenario, foam change | PIR chosen through the gateway during PUR production: laid at once, at the press exit one pass later and hotter; foams that do not exist are refused |
 | Scenario, dashboard | every file the page asks for is served; a sample of the running services has the shape the page reads |
 
 CI builds with GCC and Clang, runs the tests again under AddressSanitizer,
@@ -414,7 +430,8 @@ container images.
    - 3b. Scenarios for plant and controller. **Done.**
    - 3c. Go gateway: telemetry, REST and WebSocket, fault injection. **Done.**
    - 3d. Setpoints that can be changed while the controller runs. **Done.**
-   - 3e. Setpoints chosen for a cure target instead of by hand.
+   - 3e. Foam chosen while the line runs, PUR or PIR. **Done.**
+   - 3f. Setpoints chosen for a cure target instead of by hand.
 4. Dashboard.
    - 4a. Web page in TypeScript, served by the gateway. **Done.**
    - 4b. Qt/QML operator panel that runs natively, on the same API.

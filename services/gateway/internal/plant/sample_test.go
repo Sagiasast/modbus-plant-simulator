@@ -37,8 +37,11 @@ func referenceRegisters() (input, holding []uint16) {
 	input[registers.InputProducedLength+1] = 54000 // cm
 	input[registers.InputOverruns] = 3
 	input[registers.InputWorstLateness] = 12
+	// A change of foam under way: PIR is laid, PUR still leaves the press.
+	input[registers.InputFoamLaydown] = registers.FoamPir
+	input[registers.InputFoamPressExit] = registers.FoamPur
 
-	holding = []uint16{100, 5422, 766, 188, 145, 1, 0, 100, 50, 100, 33315, 32815, 33315, 33315}
+	holding = []uint16{100, 5422, 766, 188, 145, 1, 0, 100, 50, 100, 33315, 32815, 33315, 33315, registers.FoamPir}
 	return input, holding
 }
 
@@ -77,7 +80,10 @@ func TestDecodesEveryRegister(t *testing.T) {
 			TimeScale:   1,
 			CommTimeout: 5,
 		},
-		Setpoints: &Setpoints{LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, 60, 60}},
+		Setpoints:     &Setpoints{LineSpeed: 0.1, Oven: 60, Belt: [3]float64{55, 60, 60}},
+		FoamSelected:  FoamPir,
+		FoamLaydown:   FoamPir,
+		FoamPressExit: FoamPur,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got\n%+v\nwant\n%+v", got, want)
@@ -115,7 +121,7 @@ func TestRefusesAnIncompleteImage(t *testing.T) {
 // A plant that was just started holds zeros where the setpoints go.
 func TestSetpointsAreNullUntilSomebodySetsThem(t *testing.T) {
 	input, holding := referenceRegisters()
-	for i := registers.HoldingSetpointLineSpeed; i < registers.HoldingCount; i++ {
+	for i := registers.HoldingSetpointLineSpeed; i < registers.HoldingSetpointBelt+registers.PressZones; i++ {
 		holding[i] = 0
 	}
 	got, err := Decode(input, holding, time.Time{})
@@ -220,5 +226,45 @@ func TestASampleHasTheShapeTheDashboardReads(t *testing.T) {
 	}
 	if !reflect.DeepEqual(shape(got), shape(want)) {
 		t.Errorf("a sample no longer has the shape of %s\n got: %v\nwant: %v", path, shape(got), shape(want))
+	}
+}
+
+func TestAFoamIsNamedAndOnlyARealOneCanBeChosen(t *testing.T) {
+	for foam, want := range map[Foam]uint16{FoamPur: registers.FoamPur, FoamPir: registers.FoamPir} {
+		if got, err := foam.Register(); err != nil || got != want {
+			t.Errorf("%s: %d, %v", foam, got, err)
+		}
+	}
+	for _, foam := range []Foam{FoamNone, "", "PUR", "epoxy"} {
+		if _, err := foam.Register(); err == nil {
+			t.Errorf("%q can be chosen", foam)
+		}
+	}
+}
+
+func TestAPlantWithoutChemistryReportsNoFoam(t *testing.T) {
+	input, holding := referenceRegisters()
+	input[registers.InputFoamLaydown] = registers.FoamNone
+	input[registers.InputFoamPressExit] = registers.FoamNone
+	holding[registers.HoldingFoam] = registers.FoamNone
+	got, err := Decode(input, holding, time.Time{})
+	if err != nil || got.FoamSelected != FoamNone || got.FoamLaydown != FoamNone || got.FoamPressExit != FoamNone {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+// A foam this gateway has no name for is not passed on as something else.
+func TestRefusesAFoamThatIsNotInTheMap(t *testing.T) {
+	for _, address := range []int{registers.InputFoamLaydown, registers.InputFoamPressExit} {
+		input, holding := referenceRegisters()
+		input[address] = 3
+		if _, err := Decode(input, holding, time.Time{}); err == nil {
+			t.Errorf("input %d: accepted", address)
+		}
+	}
+	input, holding := referenceRegisters()
+	holding[registers.HoldingFoam] = 9
+	if _, err := Decode(input, holding, time.Time{}); err == nil {
+		t.Error("holding: accepted")
 	}
 }

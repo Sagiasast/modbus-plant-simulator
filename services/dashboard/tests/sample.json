@@ -48,5 +48,8 @@
       60,
       60
     ]
-  }
+  },
+  "foam_selected": "pir",
+  "foam_laydown": "pir",
+  "foam_press_exit": "pur"
 }

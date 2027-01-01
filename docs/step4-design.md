@@ -14,7 +14,7 @@ browser ──PUT /api/setpoints, /api/fault───────> gateway ─�
 
 | File | What it holds | Tested by |
 |---|---|---|
-| `src/model.ts` | Shape of the gateway's answers and their checks, the history, chart arithmetic, the recipe form's rules, the lengths of the line. No browser needed | 32 unit tests under Node |
+| `src/model.ts` | Shape of the gateway's answers and their checks, the history, chart arithmetic, the recipe form's rules, the lengths of the line, the foam. No browser needed | 35 unit tests under Node |
 | `src/api.ts` | The requests and the reconnecting stream | types, scenarios on the gateway's side |
 | `src/chart.ts` | A line chart as SVG: axes, lines, setpoints, pointer and keyboard readout, table | types, by hand in a browser |
 | `src/line-view.ts` | The line from the side as SVG, with the live values on it | types, by hand in a browser |
@@ -100,6 +100,13 @@ follows the setpoints in use. Once something is typed, it is left alone until
 Apply or Reset, and a note says if the recipe in use has changed meanwhile.
 After Apply the form shows what the plant stored.
 
+**The foam is chosen in the recipe form and shown where it is.** Apply sends
+the foam first and the setpoints after it: if the plant does not take the
+foam, the temperatures meant for it are not sent either. The drawing names
+the foam at the foam head and the foam of the panel at the press exit, and a
+line in the form says when the two differ and how long a pass takes. On a
+plant without foam chemistry the choice is disabled.
+
 **A heater forced off is shown as off.** The holding registers keep the last
 command while the plant's timeout holds the heaters down. The station and the
 heater chart show 0 in that time, and the power next to it is the measured
@@ -133,5 +140,12 @@ HTML.
   be drawn like this.
 - **The drawing needs 1040 pixels.** On a narrower window it scrolls
   sideways inside its card.
+- **A change of foam is not drawn as a front.** The plant reports the foam at
+  the foam head and at the press exit, not where the boundary between them
+  is, so the drawing names both ends and leaves the foam one colour.
+- **Cure means less for PIR.** The cure figure is the share of the polyol
+  that has reacted. PIR has isocyanate in excess, so that share is nearly
+  complete early, and the trimerisation that gives PIR its properties is not
+  in the figure.
 - **Light or dark follows the system setting.** There is no switch on the
   page.

@@ -1,6 +1,6 @@
 # Register map
 
-Version 2. Written by `plant_server --print-register-map`, do not edit by hand.
+Version 3. Written by `plant_server --print-register-map`, do not edit by hand.
 
 The plant is a Modbus TCP server. This map is the contract between the plant and
 everything that talks to it: controller, gateway, test scenarios and the ESP32.
@@ -11,7 +11,7 @@ everything that talks to it: controller, gateway, test scenarios and the ESP32.
 - Temperatures are absolute. 0.01 K reaches 655.35 K, far above anything on the line.
 - Addresses are zero-based, as they appear in the protocol.
 
-## Holding registers: commands, settings and setpoints
+## Holding registers: commands, settings and the recipe
 
 Read with function code 03, written with 06 or 16. A write of a value outside the
 stated range is refused with exception 03 and changes nothing.
@@ -22,6 +22,9 @@ stated range is refused with exception 03 and changes nothing.
 - Registers 9 to 13 are the setpoints. The plant does not use them. It keeps them
   for the controller, which reads them every cycle, so they can be changed while
   the controller runs. Writing them is not a sign of life.
+- Register 14 is the foam. Together with the setpoints it is the recipe of the line,
+  what its operator chooses. The plant acts on it itself: it is its foam head that
+  lays the foam. Writing it is not a sign of life either.
 
 | Address | Name | Unit | Description |
 |---|---|---|---|
@@ -35,6 +38,7 @@ stated range is refused with exception 03 and changes nothing.
 | 9 | `setpoint_line_speed` | mm/s | Line speed the controller is asked to run. Kept by the plant, not used by it. |
 | 10 | `setpoint_oven` | 0.01 K | Oven temperature the controller is asked to hold. 0: not set yet. |
 | 11 to 13 | `setpoint_belt[0..2]` | 0.01 K | Belt temperature of each press zone the controller is asked to hold. 0: not set yet. |
+| 14 | `foam` | - | Foam that is laid from now on. 1: PUR. 2: PIR. What is already in the press keeps its own. Reads 0 on a plant started without foam chemistry, which refuses 1 and 2. |
 
 ## Input registers: measurements
 
@@ -62,6 +66,8 @@ Read with function code 04. One read returns values from the same simulation ste
 | 23 to 24 | `produced_length` | cm | Panel that has left the line since start. |
 | 25 | `overruns` | steps | Steps that finished after their deadline (free-running mode). |
 | 26 | `worst_lateness` | 0.1 ms | Largest lateness of a step so far. |
+| 27 | `foam_laydown` | - | Foam that is being laid. 0: none. 1: PUR. 2: PIR. |
+| 28 | `foam_press_exit` | - | Foam of the panel at the press exit, same values. After a change it follows `foam_laydown` one pass through the press later. |
 
 ## Running a test in lockstep
 

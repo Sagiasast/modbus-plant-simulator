@@ -11,6 +11,7 @@ import {
   type Sample,
   clock,
   extent,
+  foamNote,
   parseFault,
   parseSample,
   heating,
@@ -315,4 +316,29 @@ test("the time in the press follows from its length and the line speed", () => {
   assert.equal(pressTime(0.1), 240); // 24 m at 6 m/min
   assert.equal(pressTime(0.15), 160);
   assert.equal(pressTime(0), null);
+});
+
+// ---- the foam -------------------------------------------------------------
+
+test("the foam of a sample is one the page knows", () => {
+  const sample = parseSample(fixture);
+  assert.equal(sample.foam_selected, "pir");
+  assert.equal(sample.foam_laydown, "pir");
+  assert.equal(sample.foam_press_exit, "pur");
+  const broken = (change: object): unknown => ({ ...(fixture as object), ...change });
+  assert.throws(() => parseSample(broken({ foam_laydown: "epoxy" })), /foam_laydown is not a foam/);
+  assert.throws(() => parseSample(broken({ foam_selected: 2 })), /foam_selected is not a foam/);
+  assert.throws(() => parseSample(broken({ foam_press_exit: undefined })), /foam_press_exit is not a foam/);
+});
+
+test("a change of foam is told while the press holds both", () => {
+  // The fixture is such a moment: 24 m of press at 6 m/min.
+  assert.equal(foamNote(at(1)), "PIR is laid, PUR still leaves the press: a pass takes 4:00 min.");
+  assert.equal(foamNote(at(1, { line_speed_m_s: 0 })), "PIR is laid, PUR still leaves the press.");
+  assert.equal(foamNote(at(1, { foam_press_exit: "pir" })), "");
+});
+
+test("a plant without foam chemistry is told as that", () => {
+  const inert = at(1, { foam_selected: "none", foam_laydown: "none", foam_press_exit: "none" });
+  assert.equal(foamNote(inert), "This plant runs without foam chemistry.");
 });
